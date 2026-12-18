@@ -11,14 +11,14 @@
 Clone the repository and run the installer:
 
 ```powershell
-git clone [https://github.com/angro-raja/cmd-localagent.git](https://github.com/angro-raja/cmd-localagent.git) "$env:TEMP\cmd-localagent"
+git clone https://github.com/angro-raja/cmd-localagent.git "$env:TEMP\cmd-localagent"
 powershell -ExecutionPolicy Bypass -File "$env:TEMP\cmd-localagent\install.ps1"
 ```
 
 Or download and run `install.ps1` directly:
 
 ```powershell
-$base = "[https://raw.githubusercontent.com/angro-raja/cmd-localagent/main](https://raw.githubusercontent.com/angro-raja/cmd-localagent/main)"
+$base = "https://raw.githubusercontent.com/angro-raja/cmd-localagent/main"
 Invoke-WebRequest -Uri "$base/install.ps1" -OutFile "$env:TEMP\install.ps1" -UseBasicParsing
 powershell -ExecutionPolicy Bypass -File "$env:TEMP\install.ps1"
 ```
@@ -38,7 +38,7 @@ ai
 ## Uninstall (PowerShell)
 
 ```powershell
-$base = "[https://raw.githubusercontent.com/angro-raja/cmd-localagent/main](https://raw.githubusercontent.com/angro-raja/cmd-localagent/main)"
+$base = "https://raw.githubusercontent.com/angro-raja/cmd-localagent/main"
 Invoke-WebRequest -Uri "$base/uninstall.ps1" -OutFile "$env:TEMP\uninstall.ps1" -UseBasicParsing
 powershell -ExecutionPolicy Bypass -File "$env:TEMP\uninstall.ps1"
 ```
