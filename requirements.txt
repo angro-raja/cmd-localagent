@@ -1,0 +1,6 @@
+﻿ollama
+litellm
+tree-sitter
+tree-sitter-language-pack
+prompt_toolkit
+rich
