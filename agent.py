@@ -394,11 +394,11 @@ def select_model_for_prompt(user_text: str, current_model: str) -> str:
     return CODER_MODEL if is_coding_task(user_text) else PRIMARY_MODEL
 
 
-def ui_width(max_w: int = 118, min_w: int = 64) -> int:
+def ui_width(max_w: int = 92, min_w: int = 56) -> int:
     try:
-        cols = shutil.get_terminal_size((118, 36)).columns
+        cols = shutil.get_terminal_size((92, 36)).columns
     except Exception:
-        cols = 118
+        cols = 92
     return max(min_w, min(cols - 2, max_w))
 
 
@@ -410,28 +410,11 @@ def vis_len(text: str) -> int:
     return len(strip_ansi(text))
 
 
-def format_bytes(num_bytes: int) -> str:
-    val = float(max(0, num_bytes))
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if val < 1024.0 or unit == "TB":
-            return f"{int(val)}B" if unit == "B" else f"{val:.1f}{unit}"
-        val /= 1024.0
-    return f"{int(val)}B"
-
-
-def format_duration(seconds: float) -> str:
-    sec = max(0.0, float(seconds))
-    if sec < 60.0:
-        return f"{sec:.1f}s"
-    mins, rem = divmod(int(sec), 60)
-    return f"{mins:02d}:{rem:02d}"
-
-
 def enable_vt() -> None:
     if os.name == "nt":
         try:
             import ctypes
-            k32 = ctypes.windll.kernel22
+            k32 = ctypes.windll.kernel32
             for std_id in (-11, -12):
                 h = k32.GetStdHandle(std_id)
                 mode = ctypes.c_ulong()
@@ -447,47 +430,16 @@ def enable_vt() -> None:
                 pass
 
 
-def _pill(label: str, fg: str, bg: str = PANEL_BG) -> str:
-    return f"{bg}{fg}{BOLD} {label} {RESET}"
-
-
 def render_startup_banner(active_model: str, status_tag: str = "READY") -> None:
-    w = ui_width(max_w=118, min_w=76)
+    w = ui_width(max_w=92, min_w=56)
     inner_w = w - 4
-    ts = now_clock()
 
     top = f"  {BORDER_FG}╭{'─' * inner_w}╮{RESET}"
-    sep = f"  {DIM}{BORDER_FG}├{'─' * inner_w}┤{RESET}"
     bot = f"  {BORDER_FG}╰{'─' * inner_w}╯{RESET}"
 
-    route_pill = _pill("AUTO ON", GREEN) if AUTO_ROUTE else _pill("MANUAL", YELLOW)
-    commit_pill = _pill("GIT AUTO", ROSE) if AUTO_COMMIT else _pill("GIT OFF", SLATE)
-    mode_pill = _pill("CLOUD", CYAN) if is_cloud_model(active_model) else _pill("LOCAL", ROSE)
-
-    hdr_left = (
-        f"  {RED}{BOLD}◆ {APP_NAME}{RESET}  {ROSE}{BOLD}{VERSION_LABEL}{RESET}"
-        f"  {_pill(status_tag, WHITE, DARK_RED)} {mode_pill} {route_pill} {commit_pill}"
-    )
-    hdr_right = f"{DIM}{SLATE}{ts}{RESET}  "
-    gap = max(1, inner_w - vis_len(hdr_left) - vis_len(hdr_right))
-    hdr_row = f"  {BORDER_FG}│{RESET}{hdr_left}{' ' * gap}{hdr_right}{BORDER_FG}│{RESET}"
-
-    meta_1 = (
-        f"  {SLATE}active{RESET} {WHITE}{BOLD}{active_model}{RESET}"
-        f"  {DIM}{BORDER_FG}│{RESET}  {SLATE}base{RESET} {CODE_FG}{PRIMARY_MODEL}{RESET}"
-        f"  {DIM}{BORDER_FG}│{RESET}  {SLATE}coder{RESET} {CYAN}{CODER_MODEL}{RESET}"
-        f"  {DIM}{BORDER_FG}│{RESET}  {SLATE}fallback{RESET} {ROSE}{FALLBACK_MODEL}{RESET}"
-    )
-    meta_2 = (
-        f"  {SLATE}ws{RESET} {CODE_FG}{AGENT_DIR}{RESET}"
-        f"  {DIM}{BORDER_FG}│{RESET}  {SLATE}ctx{RESET} {WHITE}{NUM_CTX}{RESET}"
-        f"  {SLATE}out{RESET} {WHITE}{NUM_PREDICT}{RESET}"
-        f"  {SLATE}steps{RESET} {WHITE}{MAX_AGENT_STEPS}{RESET}"
-    )
-    cmds = (
-        f"  {DIM}{SLATE}/add  /read  /drop  /map  /apply  /diff  /commit  /undo  "
-        f"/test  /auto  /coder  /model  /config  /clear  /exit{RESET}"
-    )
+    mode = "cloud" if is_cloud_model(active_model) else "local"
+    hdr = f"  {RED}{BOLD}{APP_NAME}{RESET} {ROSE}{VERSION_LABEL}{RESET}  {DIM}{SLATE}{status_tag.lower()} · {mode}{RESET}"
+    sub = f"  {WHITE}{active_model}{RESET}  {DIM}{BORDER_FG}│{RESET}  {DIM}{SLATE}{AGENT_DIR}{RESET}"
 
     def _row(content: str) -> str:
         vis = vis_len(content)
@@ -496,7 +448,7 @@ def render_startup_banner(active_model: str, status_tag: str = "READY") -> None:
         clipped = strip_ansi(content)[: max(1, inner_w - 1)] + "…"
         return f"  {BORDER_FG}│{RESET}{CODE_FG}{clipped}{RESET}{BORDER_FG}│{RESET}"
 
-    print("\n".join(["", top, hdr_row, sep, _row(meta_1), _row(meta_2), sep, _row(cmds), bot, ""]), flush=True)
+    print("\n".join(["", top, _row(hdr), _row(sub), bot, ""]), flush=True)
 
 
 def ui_badge(tag: str, color: str, detail: str = "") -> None:
