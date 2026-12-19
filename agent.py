@@ -72,11 +72,13 @@ CYAN = "\033[38;2;34;211;238m"
 MAGENTA = "\033[38;2;244;63;94m"
 SLATE = "\033[38;2;148;163;184m"
 BORDER_FG = "\033[38;2;153;27;27m"
+BORDER_SOFT = "\033[38;2;82;24;28m"
 CARD_ACCENT = "\033[38;2;220;38;38m"
 WHITE = "\033[38;2;248;250;252m"
 CODE_FG = "\033[38;2;254;202;202m"
 CODE_BG = "\033[48;2;36;12;16m"
 PANEL_BG = "\033[48;2;22;9;12m"
+PILL_DARK = "\033[48;2;52;14;18m"
 
 NUM_CTX = 8192
 NUM_PREDICT = 2048
@@ -358,7 +360,7 @@ def select_model_for_prompt(user_text: str, current_model: str) -> str:
     return CODER_MODEL if is_coding_task(user_text) else PRIMARY_MODEL
 
 
-def ui_width(max_w: int = 104, min_w: int = 56) -> int:
+def ui_width(max_w: int = 104, min_w: int = 62) -> int:
     try:
         cols = shutil.get_terminal_size((104, 36)).columns
     except Exception:
@@ -370,8 +372,44 @@ def strip_ansi(text: str) -> str:
     return re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text or "")
 
 
+def _char_width(ch: str) -> int:
+    code = ord(ch)
+    if code < 0x2E80:
+        return 1
+    if 0x1100 <= code <= 0x115F or 0x2E80 <= code <= 0xA4CF or 0xAC00 <= code <= 0xD7A3 or 0xF900 <= code <= 0xFAFF:
+        return 2
+    return 1
+
+
 def vis_len(text: str) -> int:
-    return len(strip_ansi(text))
+    plain = strip_ansi(text)
+    return sum(_char_width(ch) for ch in plain)
+
+
+def _clip_ansi(text: str, max_cols: int) -> str:
+    if max_cols <= 0:
+        return ""
+    out: list[str] = []
+    used = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        if text[i] == "\x1b":
+            m = re.match(r"\x1b\[[0-9;]*[A-Za-z]", text[i:])
+            if m:
+                out.append(m.group(0))
+                i += len(m.group(0))
+                continue
+        ch = text[i]
+        cw = _char_width(ch)
+        if used + cw > max_cols - 1:
+            out.append("…")
+            break
+        out.append(ch)
+        used += cw
+        i += 1
+    out.append(RESET)
+    return "".join(out)
 
 
 def enable_vt() -> None:
@@ -394,59 +432,83 @@ def enable_vt() -> None:
                 pass
 
 
-def _box_row(content: str, inner_w: int) -> str:
+def _pill(label: str, fg: str, bg: str = PILL_DARK) -> str:
+    return f"{bg}{fg}{BOLD} {label} {RESET}"
+
+
+def _box_row(content: str, inner_w: int, border: str = BORDER_FG) -> str:
     vis = vis_len(content)
     if vis <= inner_w:
-        return f"  {BORDER_FG}│{RESET}{content}{' ' * (inner_w - vis)}{BORDER_FG}│{RESET}"
-    clipped = strip_ansi(content)[: max(1, inner_w - 1)] + "…"
-    return f"  {BORDER_FG}│{RESET}{CODE_FG}{clipped}{RESET}{BORDER_FG}│{RESET}"
+        return f"  {border}│{RESET}{content}{' ' * (inner_w - vis)}{border}│{RESET}"
+    clipped = _clip_ansi(content, inner_w)
+    cvis = vis_len(clipped)
+    return f"  {border}│{RESET}{clipped}{' ' * max(0, inner_w - cvis)}{border}│{RESET}"
 
 
 def render_startup_banner(active_model: str, status_tag: str = "READY") -> None:
-    w = ui_width(max_w=104, min_w=56)
+    w = ui_width(max_w=104, min_w=62)
     inner_w = w - 4
+    ts = now_clock()
+
+    is_cloud = is_cloud_model(active_model)
+    mode_pill = _pill("CLOUD", CYAN, PANEL_BG) if is_cloud else _pill("LOCAL", ROSE, PANEL_BG)
+    route_pill = _pill("AUTO", GREEN, PANEL_BG) if AUTO_ROUTE else _pill("MANUAL", YELLOW, PANEL_BG)
 
     top_1 = f"  {BORDER_FG}╭{'─' * inner_w}╮{RESET}"
     bot_1 = f"  {BORDER_FG}╰{'─' * inner_w}╯{RESET}"
-    mode = "cloud" if is_cloud_model(active_model) else "local"
-    hdr = f"  {RED}{BOLD}{APP_NAME}{RESET} {ROSE}{VERSION_LABEL}{RESET}  {DIM}{SLATE}{status_tag.lower()} · {mode}{RESET}"
-    sub = f"  {WHITE}{active_model}{RESET}  {DIM}{BORDER_FG}│{RESET}  {DIM}{SLATE}{AGENT_DIR}{RESET}"
 
-    top_2 = f"  {DIM}{BORDER_FG}╭{'─' * inner_w}╮{RESET}"
-    sep_2 = f"  {DIM}{BORDER_FG}├{'─' * inner_w}┤{RESET}"
-    bot_2 = f"  {DIM}{BORDER_FG}╰{'─' * inner_w}╯{RESET}"
+    hdr_left = f"  {RED}{BOLD}◆ {APP_NAME}{RESET} {ROSE}{BOLD}{VERSION_LABEL}{RESET}  {mode_pill} {route_pill}"
+    hdr_right = f"{DIM}{SLATE}{status_tag.lower()} · {ts}{RESET}  "
+    gap = max(1, inner_w - vis_len(hdr_left) - vis_len(hdr_right))
+    hdr_row = f"  {BORDER_FG}│{RESET}{hdr_left}{' ' * gap}{hdr_right}{BORDER_FG}│{RESET}"
 
-    route_lbl = "ON" if AUTO_ROUTE else "OFF"
-    commit_lbl = "ON" if AUTO_COMMIT else "OFF"
-    cfg_line = (
-        f"  {SLATE}models{RESET} {CODE_FG}{PRIMARY_MODEL}{RESET} / {CYAN}{CODER_MODEL}{RESET} / {ROSE}{FALLBACK_MODEL}{RESET}"
-        f"  {DIM}{BORDER_FG}│{RESET}  {SLATE}route{RESET} {GREEN if AUTO_ROUTE else YELLOW}{route_lbl}{RESET}"
-        f"  {SLATE}git{RESET} {GREEN if AUTO_COMMIT else SLATE}{commit_lbl}{RESET}"
+    ctx_count = len(EDITABLE_FILES) + len(READONLY_FILES)
+    sub = (
+        f"  {SLATE}model{RESET} {WHITE}{BOLD}{active_model}{RESET}"
+        f"  {BORDER_SOFT}│{RESET}  {SLATE}dir{RESET} {CODE_FG}{AGENT_DIR}{RESET}"
+        f"  {BORDER_SOFT}│{RESET}  {SLATE}ctx{RESET} {GREEN if ctx_count else SLATE}{ctx_count}{RESET}"
     )
-    lim_line = (
-        f"  {SLATE}ctx{RESET} {WHITE}{NUM_CTX}{RESET}  {SLATE}out{RESET} {WHITE}{NUM_PREDICT}{RESET}"
-        f"  {SLATE}steps{RESET} {WHITE}{MAX_AGENT_STEPS}{RESET}  {SLATE}timeout{RESET} {WHITE}{DEFAULT_CMD_TIMEOUT_SEC}s{RESET}"
-        f"  {DIM}{BORDER_FG}│{RESET}  {SLATE}cloud{RESET} {CODE_FG}openai/ anthropic/ gemini/ openrouter/{RESET}"
+
+    top_2 = f"  {BORDER_SOFT}╭{'─' * inner_w}╮{RESET}"
+    sep_2 = f"  {BORDER_SOFT}├{'─' * inner_w}┤{RESET}"
+    bot_2 = f"  {BORDER_SOFT}╰{'─' * inner_w}╯{RESET}"
+
+    models_row = (
+        f"  {ROSE}{BOLD}MODELS{RESET}  {CODE_FG}{PRIMARY_MODEL}{RESET} {DIM}{SLATE}base{RESET}"
+        f"  {BORDER_SOFT}·{RESET}  {CYAN}{CODER_MODEL}{RESET} {DIM}{SLATE}coder{RESET}"
+        f"  {BORDER_SOFT}·{RESET}  {ROSE}{FALLBACK_MODEL}{RESET} {DIM}{SLATE}fallback{RESET}"
     )
-    prompt_line = f"  {ROSE}prompt{RESET} {WHITE}/prompt{RESET}  {DIM}{SLATE}opens large editor (Ctrl+Enter send · Esc cancel · A+/A- zoom){RESET}"
-    cmd_1 = f"  {ROSE}ctx{RESET}   {DIM}{SLATE}/add  /read  /drop  /files  /map{RESET}"
-    cmd_2 = f"  {ROSE}edit{RESET}  {DIM}{SLATE}/apply  /diff  /commit  /undo  /autocommit  /test{RESET}"
-    cmd_3 = f"  {ROSE}sys{RESET}   {DIM}{SLATE}/help  /auto  /coder  /uncensored  /heavy  /model  /memory  /clear  /exit{RESET}"
+    prompt_row = (
+        f"  {GREEN}{BOLD}PROMPT{RESET}  {WHITE}/prompt{RESET}"
+        f"  {BORDER_SOFT}-{RESET}  {SLATE}opens prompt editor window for larger prompts{RESET}"
+    )
+    files_row = (
+        f"  {ROSE}{BOLD}FILES{RESET}   {WHITE}/add [file]{RESET} {DIM}{SLATE}edit{RESET}"
+        f"  {WHITE}/read <file>{RESET} {DIM}{SLATE}ro{RESET}"
+        f"  {WHITE}/drop [file]{RESET}  {WHITE}/files{RESET}  {WHITE}/map{RESET}"
+    )
+    code_row = (
+        f"  {ROSE}{BOLD}CODE{RESET}    {WHITE}/apply{RESET}  {WHITE}/test{RESET}"
+        f"  {WHITE}/diff{RESET}  {WHITE}/undo{RESET}  {WHITE}/commit{RESET}"
+    )
+    mode_row = (
+        f"  {ROSE}{BOLD}MODE{RESET}    {WHITE}/auto{RESET}  {WHITE}/coder{RESET}"
+        f"  {WHITE}/model <name>{RESET}  {WHITE}/clear{RESET}  {WHITE}/help{RESET}  {WHITE}/exit{RESET}"
+    )
 
     print("\n".join([
         "",
         top_1,
-        _box_row(hdr, inner_w),
-        _box_row(sub, inner_w),
+        hdr_row,
+        _box_row(sub, inner_w, BORDER_FG),
         bot_1,
         top_2,
-        _box_row(cfg_line, inner_w),
-        _box_row(lim_line, inner_w),
+        _box_row(models_row, inner_w, BORDER_SOFT),
         sep_2,
-        _box_row(prompt_line, inner_w),
-        _box_row(cmd_1, inner_w),
-        _box_row(cmd_2, inner_w),
-        _box_row(cmd_3, inner_w),
+        _box_row(prompt_row, inner_w, BORDER_SOFT),
+        _box_row(files_row, inner_w, BORDER_SOFT),
+        _box_row(code_row, inner_w, BORDER_SOFT),
+        _box_row(mode_row, inner_w, BORDER_SOFT),
         bot_2,
         "",
     ]), flush=True)
@@ -456,10 +518,10 @@ def ui_badge(tag: str, color: str, detail: str = "") -> None:
     ts = now_clock()
     w = ui_width()
     step_part = f"{_format_step_tag(ACTIVE_STEP_TAG)} " if ACTIVE_STEP_TAG else ""
-    left = f"  {CARD_ACCENT}▸{RESET} {PANEL_BG}{color}{BOLD} {tag:<9} {RESET} {DIM}{SLATE}{ts}{RESET} {step_part}"
+    left = f"  {CARD_ACCENT}▸{RESET} {PANEL_BG}{color}{BOLD} {tag:<10} {RESET} {DIM}{SLATE}{ts}{RESET} {step_part}"
     if detail:
-        max_det = max(18, w - vis_len(left) - 2)
-        trimmed = detail if len(detail) <= max_det else detail[: max_det - 1] + "…"
+        max_det = max(16, w - vis_len(left) - 2)
+        trimmed = detail if vis_len(detail) <= max_det else _clip_ansi(detail, max_det)
         print(f"{left}{WHITE}{trimmed}{RESET}", flush=True)
     else:
         print(left, flush=True)
@@ -493,12 +555,12 @@ def format_inline_markdown(line: str) -> str:
 
 def render_response_card(model_name: str, content: str) -> None:
     w = ui_width()
-    inner_w = max(56, w - 4)
+    inner_w = max(58, w - 4)
     ts = now_clock()
     top_rule = f"  {BORDER_FG}╭{'─' * inner_w}╮{RESET}"
-    mid_rule = f"  {DIM}{BORDER_FG}├{'─' * inner_w}┤{RESET}"
+    mid_rule = f"  {BORDER_SOFT}├{'─' * inner_w}┤{RESET}"
     bot_rule = f"  {BORDER_FG}╰{'─' * inner_w}╯{RESET}"
-    hdr_left = f"  {RED}{BOLD}{VERSION}{RESET} {CRIMSON}//{RESET} {WHITE}{BOLD}{model_name}{RESET}"
+    hdr_left = f"  {RED}{BOLD}◆ {VERSION}{RESET} {CRIMSON}//{RESET} {WHITE}{BOLD}{model_name}{RESET}"
     hdr_right = f"{GREEN}●{RESET} {DIM}{SLATE}{ts}{RESET}  "
     gap = max(1, inner_w - vis_len(hdr_left) - vis_len(hdr_right))
     hdr_line = f"  {BORDER_FG}│{RESET}{hdr_left}{' ' * gap}{hdr_right}{BORDER_FG}│{RESET}"
@@ -508,15 +570,18 @@ def render_response_card(model_name: str, content: str) -> None:
     text_width = max(36, inner_w - 4)
 
     def _emit(styled_inner: str) -> None:
-        pad = max(0, inner_w - 2 - vis_len(styled_inner))
-        print(f"  {BORDER_FG}│{RESET} {styled_inner}{' ' * pad} {BORDER_FG}│{RESET}", flush=True)
+        print(_box_row(f" {styled_inner}", inner_w, BORDER_FG), flush=True)
 
     _emit("")
     for raw_line in content.splitlines():
         stripped = raw_line.strip()
         if stripped.startswith("```"):
             in_code = not in_code
-            _emit(f"{PANEL_BG}{ROSE}{BOLD} ▸ {(stripped[3:].strip() or 'code').lower()} {RESET}" if in_code else f"{DIM}{BORDER_FG}{'─' * min(32, text_width - 2)}{RESET}")
+            if in_code:
+                lang = (stripped[3:].strip() or "code").lower()
+                _emit(f"{PANEL_BG}{ROSE}{BOLD} ▸ {lang} {RESET}")
+            else:
+                _emit(f"{BORDER_SOFT}{'─' * min(36, text_width - 2)}{RESET}")
             continue
         if in_code:
             code_line = raw_line.replace("\t", "    ")
@@ -526,6 +591,10 @@ def render_response_card(model_name: str, content: str) -> None:
             continue
         if not stripped:
             _emit("")
+            continue
+        if stripped in ("<<<<<<< SEARCH", "=======", ">>>>>>> REPLACE"):
+            col = YELLOW if "SEARCH" in stripped else (GREEN if "REPLACE" in stripped else ROSE)
+            _emit(f"{PANEL_BG}{col}{BOLD} {stripped} {RESET}")
             continue
         hm = re.match(r"^(#{1,4})\s+(.*)$", stripped)
         if hm:
@@ -542,143 +611,6 @@ def render_response_card(model_name: str, content: str) -> None:
             _emit(wl)
     _emit("")
     print(f"{bot_rule}\n", flush=True)
-
-
-def _prompt_via_editor(initial_text: str = "") -> Optional[str]:
-    ensure_workspace()
-    tmp_path = os.path.join(TMP_DIR, "prompt_input.txt")
-    try:
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            f.write(initial_text)
-        npp = shutil.which("notepad++") or shutil.which("notepad++.exe")
-        if npp:
-            subprocess.run([npp, tmp_path], check=False)
-        else:
-            subprocess.run(["notepad.exe", tmp_path], check=False)
-        with open(tmp_path, "r", encoding="utf-8", errors="replace") as f:
-            val = f.read().strip()
-        return val or None
-    except Exception:
-        return None
-    finally:
-        try:
-            if os.path.isfile(tmp_path):
-                os.remove(tmp_path)
-        except Exception:
-            pass
-
-
-def open_prompt_window(title: str = f"{VERSION} // PROMPT", initial_text: str = "") -> Optional[str]:
-    if tk is None:
-        return _prompt_via_editor(initial_text)
-    submitted: dict[str, Any] = {"text": None}
-    try:
-        root = tk.Tk()
-    except Exception:
-        return _prompt_via_editor(initial_text)
-
-    root.title(title)
-    root.geometry("1040x680")
-    root.minsize(720, 420)
-    root.configure(bg="#09090B")
-    root.attributes("-topmost", True)
-
-    font_size = 11
-    header = tk.Frame(root, bg="#141418", padx=14, pady=10)
-    header.pack(fill="x")
-    tk.Label(
-        header,
-        text="LARGE PROMPT EDITOR  ·  Ctrl+Enter = Send  ·  Esc = Cancel",
-        bg="#141418",
-        fg="#EF4444",
-        font=("Consolas", 10, "bold"),
-    ).pack(side="left")
-
-    stats_lbl = tk.Label(header, text="0 chars · 0 lines", bg="#141418", fg="#94A3B8", font=("Consolas", 9))
-    stats_lbl.pack(side="right")
-
-    editor_wrap = tk.Frame(root, bg="#141418", highlightbackground="#27272A", highlightthickness=1)
-    editor_wrap.pack(fill="both", expand=True, padx=14, pady=(8, 10))
-
-    y_scroll = tk.Scrollbar(editor_wrap, orient="vertical")
-    y_scroll.pack(side="right", fill="y")
-
-    text_box = tk.Text(
-        editor_wrap,
-        bg="#09090B",
-        fg="#F8FAFC",
-        insertbackground="#EF4444",
-        font=("Consolas", font_size),
-        wrap="word",
-        undo=True,
-        relief="flat",
-        padx=14,
-        pady=12,
-        yscrollcommand=y_scroll.set,
-    )
-    text_box.pack(side="left", fill="both", expand=True)
-    y_scroll.config(command=text_box.yview)
-
-    if initial_text:
-        text_box.insert("1.0", initial_text)
-
-    def _update_stats(_event=None) -> None:
-        raw = text_box.get("1.0", "end-1c")
-        lines = 0 if not raw else raw.count("\n") + 1
-        stats_lbl.config(text=f"{len(raw)} chars · {lines} lines")
-
-    def _zoom(delta: int) -> str:
-        nonlocal font_size
-        font_size = max(9, min(22, font_size + delta))
-        text_box.configure(font=("Consolas", font_size))
-        return "break"
-
-    def _load_file() -> None:
-        if filedialog is None:
-            return
-        fp = filedialog.askopenfilename(initialdir=AGENT_DIR, title="Load text into prompt")
-        if fp:
-            try:
-                with open(fp, "r", encoding="utf-8", errors="replace") as f:
-                    text_box.insert("end", f.read())
-                _update_stats()
-            except Exception:
-                pass
-
-    def _clear_box() -> None:
-        text_box.delete("1.0", "end")
-        _update_stats()
-
-    def _send(_event=None) -> str:
-        val = text_box.get("1.0", "end-1c").strip()
-        submitted["text"] = val or None
-        root.destroy()
-        return "break"
-
-    def _cancel(_event=None) -> str:
-        root.destroy()
-        return "break"
-
-    text_box.bind("<KeyRelease>", _update_stats)
-    text_box.bind("<Control-Return>", _send)
-    text_box.bind("<Control-plus>", lambda _e: _zoom(1))
-    text_box.bind("<Control-minus>", lambda _e: _zoom(-1))
-    text_box.bind("<Escape>", _cancel)
-
-    footer = tk.Frame(root, bg="#09090B", padx=14)
-    footer.pack(fill="x", pady=(0, 12))
-    tk.Button(footer, text="A-", command=lambda: _zoom(-1), bg="#18181B", fg="#E4E4E7", relief="flat", padx=10, pady=6).pack(side="left", padx=(0, 6))
-    tk.Button(footer, text="A+", command=lambda: _zoom(1), bg="#18181B", fg="#E4E4E7", relief="flat", padx=10, pady=6).pack(side="left", padx=(0, 6))
-    tk.Button(footer, text="Load File", command=_load_file, bg="#18181B", fg="#E4E4E7", relief="flat", padx=12, pady=6).pack(side="left", padx=(0, 6))
-    tk.Button(footer, text="Clear", command=_clear_box, bg="#18181B", fg="#E4E4E7", relief="flat", padx=12, pady=6).pack(side="left")
-
-    tk.Button(footer, text="Cancel (Esc)", command=_cancel, bg="#18181B", fg="#E4E4E7", relief="flat", padx=14, pady=6).pack(side="right", padx=(8, 0))
-    tk.Button(footer, text="Send (Ctrl+Enter)", command=_send, bg="#EF4444", fg="#FFFFFF", relief="flat", padx=18, pady=6).pack(side="right")
-
-    _update_stats()
-    text_box.focus_set()
-    root.mainloop()
-    return submitted["text"]
 
 
 def _format_step_tag(step_tag: str) -> str:
@@ -738,6 +670,167 @@ class ThinkingSpinner:
         self.thread.join(timeout=1.0)
         sys.stdout.write("\r\033[2K")
         sys.stdout.flush()
+
+
+def _prompt_via_editor(initial_text: str = "") -> Optional[str]:
+    ensure_workspace()
+    tmp_path = os.path.join(TMP_DIR, "prompt_input.txt")
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            f.write(initial_text)
+        npp = shutil.which("notepad++") or shutil.which("notepad++.exe")
+        if npp:
+            subprocess.run([npp, tmp_path], check=False)
+        else:
+            subprocess.run(["notepad.exe", tmp_path], check=False)
+        with open(tmp_path, "r", encoding="utf-8", errors="replace") as f:
+            val = f.read().strip()
+        return val or None
+    except Exception:
+        return None
+    finally:
+        try:
+            if os.path.isfile(tmp_path):
+                os.remove(tmp_path)
+        except Exception:
+            pass
+
+
+def open_prompt_window(title: str = f"{VERSION} // PROMPT", initial_text: str = "") -> Optional[str]:
+    if tk is None:
+        return _prompt_via_editor(initial_text)
+    submitted: dict[str, Any] = {"text": None}
+    try:
+        root = tk.Tk()
+    except Exception:
+        return _prompt_via_editor(initial_text)
+
+    root.title(title)
+    root.geometry("1040x680")
+    root.minsize(720, 420)
+    root.configure(bg="#09090B")
+    root.attributes("-topmost", True)
+
+    font_size = 11
+    header = tk.Frame(root, bg="#16090C", padx=14, pady=10, highlightbackground="#5C161A", highlightthickness=1)
+    header.pack(fill="x", padx=14, pady=(14, 0))
+    tk.Label(
+        header,
+        text="◆ PROMPT EDITOR  ·  Ctrl+Enter = Send  ·  Esc = Cancel",
+        bg="#16090C",
+        fg="#FB7185",
+        font=("Consolas", 10, "bold"),
+    ).pack(side="left")
+
+    stats_lbl = tk.Label(header, text="0 chars · 0 lines · 11pt", bg="#16090C", fg="#94A3B8", font=("Consolas", 9))
+    stats_lbl.pack(side="right")
+
+    editor_wrap = tk.Frame(root, bg="#09090B", highlightbackground="#5C161A", highlightthickness=1)
+    editor_wrap.pack(fill="both", expand=True, padx=14, pady=10)
+
+    y_scroll = tk.Scrollbar(editor_wrap, orient="vertical", bg="#16090C", troughcolor="#09090B")
+    y_scroll.pack(side="right", fill="y")
+
+    text_box = tk.Text(
+        editor_wrap,
+        bg="#09090B",
+        fg="#F8FAFC",
+        insertbackground="#EF4444",
+        selectbackground="#7F1D1D",
+        selectforeground="#FFFFFF",
+        font=("Consolas", font_size),
+        wrap="word",
+        undo=True,
+        relief="flat",
+        padx=14,
+        pady=12,
+        yscrollcommand=y_scroll.set,
+    )
+    text_box.pack(side="left", fill="both", expand=True)
+    y_scroll.config(command=text_box.yview)
+
+    if initial_text:
+        text_box.insert("1.0", initial_text)
+
+    def _update_stats(_event=None) -> None:
+        raw = text_box.get("1.0", "end-1c")
+        lines = 0 if not raw else raw.count("\n") + 1
+        stats_lbl.config(text=f"{len(raw)} chars · {lines} lines · {font_size}pt")
+
+    def _zoom(delta: int) -> str:
+        nonlocal font_size
+        font_size = max(9, min(22, font_size + delta))
+        text_box.configure(font=("Consolas", font_size))
+        _update_stats()
+        return "break"
+
+    def _load_file() -> None:
+        if filedialog is None:
+            return
+        fp = filedialog.askopenfilename(initialdir=AGENT_DIR, title="Load text into prompt")
+        if fp:
+            try:
+                with open(fp, "r", encoding="utf-8", errors="replace") as f:
+                    text_box.insert("end", f.read())
+                _update_stats()
+            except Exception:
+                pass
+
+    def _clear_box() -> None:
+        text_box.delete("1.0", "end")
+        _update_stats()
+
+    def _send(_event=None) -> str:
+        val = text_box.get("1.0", "end-1c").strip()
+        submitted["text"] = val or None
+        root.destroy()
+        return "break"
+
+    def _cancel(_event=None) -> str:
+        root.destroy()
+        return "break"
+
+    text_box.bind("<KeyRelease>", _update_stats)
+    text_box.bind("<Control-Return>", _send)
+    text_box.bind("<Control-plus>", lambda _e: _zoom(1))
+    text_box.bind("<Control-minus>", lambda _e: _zoom(-1))
+    text_box.bind("<Escape>", _cancel)
+
+    footer = tk.Frame(root, bg="#09090B", padx=14)
+    footer.pack(fill="x", pady=(0, 14))
+    btn_style = {"bg": "#16090C", "fg": "#F8FAFC", "activebackground": "#3B0D12", "activeforeground": "#FFFFFF", "relief": "flat", "highlightbackground": "#5C161A", "highlightthickness": 1}
+    tk.Button(footer, text="A-", command=lambda: _zoom(-1), padx=10, pady=6, **btn_style).pack(side="left", padx=(0, 6))
+    tk.Button(footer, text="A+", command=lambda: _zoom(1), padx=10, pady=6, **btn_style).pack(side="left", padx=(0, 6))
+    tk.Button(footer, text="Load File", command=_load_file, padx=12, pady=6, **btn_style).pack(side="left", padx=(0, 6))
+    tk.Button(footer, text="Clear", command=_clear_box, padx=12, pady=6, **btn_style).pack(side="left")
+
+    tk.Button(footer, text="Cancel (Esc)", command=_cancel, padx=14, pady=6, **btn_style).pack(side="right", padx=(8, 0))
+    tk.Button(footer, text="Send (Ctrl+Enter)", command=_send, bg="#DC2626", fg="#FFFFFF", activebackground="#EF4444", activeforeground="#FFFFFF", relief="flat", padx=18, pady=6).pack(side="right")
+
+    _update_stats()
+    text_box.focus_set()
+    root.mainloop()
+    return submitted["text"]
+
+
+def pick_workspace_file(title: str = "Select file for context") -> Optional[str]:
+    if filedialog is None or tk is None:
+        return None
+    try:
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        fp = filedialog.askopenfilename(initialdir=AGENT_DIR, title=title)
+        root.destroy()
+        if not fp:
+            return None
+        abs_fp = os.path.abspath(fp)
+        root_abs = os.path.abspath(AGENT_DIR)
+        if os.path.commonpath([root_abs, abs_fp]) == root_abs:
+            return os.path.relpath(abs_fp, root_abs).replace("\\", "/")
+        return abs_fp
+    except Exception:
+        return None
 
 
 def safe_resolve(filepath: str, allow_subdirs: bool = True) -> str:
@@ -1108,22 +1201,27 @@ def main() -> None:
         if low_in == "/help":
             render_startup_banner(active_model, status_tag="HELP")
             continue
-        if low_in == "/prompt" or low_in.startswith("/prompt "):
-            init_txt = user_in[7:].strip() if low_in.startswith("/prompt ") else ""
-            prompt_txt = open_prompt_window(initial_text=init_txt)
+        if low_in == "/prompt":
+            prompt_txt = open_prompt_window()
             if not prompt_txt:
+                ui_badge("PROMPT", SLATE, "cancelled")
                 continue
             user_in = prompt_txt
-        if low_in.startswith("/add "):
-            f = user_in[5:].strip()
+        if low_in == "/add" or low_in.startswith("/add "):
+            f = user_in[4:].strip() if low_in.startswith("/add ") else (pick_workspace_file("Add editable file") or "")
+            if not f:
+                ui_badge("ADD CTX", SLATE, "cancelled"); continue
             EDITABLE_FILES.add(f); READONLY_FILES.discard(f)
             ui_badge("EDIT CTX", GREEN, f); continue
         if low_in.startswith("/read "):
             f = user_in[6:].strip()
             READONLY_FILES.add(f)
             ui_badge("READ CTX", CYAN, f); continue
-        if low_in.startswith("/drop "):
-            f = user_in[6:].strip()
+        if low_in == "/drop" or low_in.startswith("/drop "):
+            f = user_in[5:].strip() if low_in.startswith("/drop ") else ""
+            if not f:
+                EDITABLE_FILES.clear(); READONLY_FILES.clear()
+                ui_badge("DROP CTX", YELLOW, "all cleared"); continue
             EDITABLE_FILES.discard(f); READONLY_FILES.discard(f)
             ui_badge("DROP CTX", YELLOW, f); continue
         if low_in == "/files":
