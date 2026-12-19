@@ -13,7 +13,7 @@ Autonomous Windows CLI coding & execution agent powered by **Ollama** (local mod
 ```powershell
 $src = "$env:USERPROFILE\local-agent-src"
 if (Test-Path $src) { Remove-Item $src -Recurse -Force }
-git clone https://github.com/angro-raja/cmd-localagent.git ""
+git clone https://github.com/angro-raja/cmd-localagent.git "$src"
 powershell -ExecutionPolicy Bypass -File "$src\install.ps1"
 ```
 
