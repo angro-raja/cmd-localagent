@@ -2,6 +2,8 @@
 
 Autonomous Windows CLI coding & execution agent powered by **Ollama** (local models) and **LiteLLM** (cloud APIs), featuring Aider-style Repo Map, multi-file `SEARCH/REPLACE` patching, editable/read-only context, Git auto-commit/undo, and test verification.
 
+<img width="1272" height="477" alt="image" src="https://github.com/user-attachments/assets/b08cc1e7-3d44-49f8-a8d5-1f923243912e" />
+
 ## Features
 
 - **Local + Cloud Models:** Ollama routing (`qwen3.5:9b`, `qwen2.5-coder:14b`, `dolphin-llama3:8b`) and Cloud APIs via `litellm` (`openai/`, `anthropic/`, `gemini/`, `openrouter/`).
