@@ -428,9 +428,10 @@ def render_startup_banner(active_model: str, status_tag: str = "READY") -> None:
         f"  {SLATE}steps{RESET} {WHITE}{MAX_AGENT_STEPS}{RESET}  {SLATE}timeout{RESET} {WHITE}{DEFAULT_CMD_TIMEOUT_SEC}s{RESET}"
         f"  {DIM}{BORDER_FG}│{RESET}  {SLATE}cloud{RESET} {CODE_FG}openai/ anthropic/ gemini/ openrouter/{RESET}"
     )
+    prompt_line = f"  {ROSE}prompt{RESET} {WHITE}/prompt{RESET}  {DIM}{SLATE}opens large editor (Ctrl+Enter send · Esc cancel · A+/A- zoom){RESET}"
     cmd_1 = f"  {ROSE}ctx{RESET}   {DIM}{SLATE}/add  /read  /drop  /files  /map{RESET}"
     cmd_2 = f"  {ROSE}edit{RESET}  {DIM}{SLATE}/apply  /diff  /commit  /undo  /autocommit  /test{RESET}"
-    cmd_3 = f"  {ROSE}sys{RESET}   {DIM}{SLATE}/prompt  /auto  /coder  /uncensored  /heavy  /model  /memory  /clear  /exit{RESET}"
+    cmd_3 = f"  {ROSE}sys{RESET}   {DIM}{SLATE}/help  /auto  /coder  /uncensored  /heavy  /model  /memory  /clear  /exit{RESET}"
 
     print("\n".join([
         "",
@@ -442,6 +443,7 @@ def render_startup_banner(active_model: str, status_tag: str = "READY") -> None:
         _box_row(cfg_line, inner_w),
         _box_row(lim_line, inner_w),
         sep_2,
+        _box_row(prompt_line, inner_w),
         _box_row(cmd_1, inner_w),
         _box_row(cmd_2, inner_w),
         _box_row(cmd_3, inner_w),
