@@ -5,12 +5,10 @@ import json
 import os
 import re
 import shutil
-import socket
 import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, Callable, Optional
 from ollama import chat
@@ -21,11 +19,6 @@ try:
 except ImportError:
     litellm = None
     LITELLM_AVAILABLE = False
-
-try:
-    import tkinter as tk
-except ImportError:
-    tk = None
 
 VERSION_LABEL = "V2.0"
 APP_NAME = "LOCAL AGENT"
@@ -43,21 +36,14 @@ CLOUD_PREFIXES = (
 
 AUTO_ROUTE = True
 AUTO_COMMIT = os.getenv("LOCAL_AGENT_AUTOCOMMIT", "1").strip().lower() in ("1", "true", "yes", "on")
-OPEN_IN_EDITOR = os.getenv("LOCAL_AGENT_OPEN_EDITOR", "0").strip().lower() in ("1", "true", "yes")
 
 AGENT_DIR = os.path.abspath(os.path.join(os.path.expanduser("~"), "local-agent"))
 TMP_DIR = os.path.join(AGENT_DIR, ".tmp")
 MEMORY_DIR = os.path.join(AGENT_DIR, ".memory")
 MEMORY_FILE = os.path.join(MEMORY_DIR, "memory.json")
-META_FILE = os.path.join(AGENT_DIR, "tools_meta.json")
 REPOMAP_CACHE = os.path.join(MEMORY_DIR, "repomap.json")
 
-HELPER_BAT = os.path.join(AGENT_DIR, "agent-helper.bat")
-HELPER_PY = os.path.join(AGENT_DIR, "agent-helper.py")
-
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-DETACHED_PROCESS = getattr(subprocess, "DETACHED_PROCESS", 0)
-CREATE_NEW_PROCESS_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 SW_HIDE = getattr(subprocess, "SW_HIDE", 0)
 STARTF_USESHOWWINDOW = getattr(subprocess, "STARTF_USESHOWWINDOW", 0)
 
@@ -66,22 +52,12 @@ SEARCH_REPLACE_RE = re.compile(
     re.DOTALL,
 )
 
-CORE_FILES = {
-    "agent.py", "agent.bat", "ai.bat", "agent-helper.py",
-    "agent-helper.bat", "tools_meta.json", "README.md",
-}
-IMPORTANT_EXTENSIONS = {".bat", ".cmd", ".ps1", ".reg", ".env", ".cfg", ".ini"}
-IMPORTANT_NAMES = {n.lower() for n in CORE_FILES} | {
-    "memory.json", "install.ps1", "uninstall.ps1", "requirements.txt", ".gitignore",
-}
-
 RESET = "\033[0m"
 BOLD = "\033[1m"
 DIM = "\033[2m"
 
 RED = "\033[38;2;239;68;68m"
 CRIMSON = "\033[38;2;185;28;28m"
-DARK_RED = "\033[38;2;127;29;29m"
 ROSE = "\033[38;2;251;113;133m"
 GREEN = "\033[38;2;52;211;153m"
 YELLOW = "\033[38;2;251;191;36m"
@@ -94,19 +70,13 @@ WHITE = "\033[38;2;248;250;252m"
 CODE_FG = "\033[38;2;254;202;202m"
 CODE_BG = "\033[48;2;36;12;16m"
 PANEL_BG = "\033[48;2;22;9;12m"
-BAR_FILL_1 = "\033[38;2;127;29;29m"
-BAR_FILL_2 = "\033[38;2;185;28;28m"
-BAR_FILL_3 = "\033[38;2;239;68;68m"
-BAR_EMPTY = "\033[38;2;58;20;24m"
 
 NUM_CTX = 8192
 NUM_PREDICT = 2048
 OLLAMA_KEEP_ALIVE = "10m"
 OLLAMA_CALL_TIMEOUT_SEC = 180.0
-MODEL_WARMUP_TIMEOUT_SEC = 60.0
 MAX_AGENT_STEPS = 16
 DEFAULT_CMD_TIMEOUT_SEC = 30
-DEFAULT_INSTALL_TIMEOUT_SEC = 120
 STALL_WARN_SEC = 35.0
 MAX_FILE_READ_CHARS = 32000
 MAX_COMMAND_OUTPUT_CHARS = 3200
@@ -114,7 +84,6 @@ MAX_SEARCH_FILE_BYTES = 300_000
 MAX_SEARCH_MATCHES = 40
 MAX_CONTEXT_MESSAGES = 16
 MAX_LESSONS = 80
-HELPER_TIMEOUT_SEC = 180
 
 SKIP_EXTENSIONS = {
     ".whtt", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico", ".bmp",
@@ -128,16 +97,6 @@ REFUSAL_PATTERNS = (
     r"\bi\s*(?:cannot|can't|won't|will not|am unable to|cannot fulfill|cannot assist)\b",
     r"\bi['’]?m\s*(?:sorry|unable|not able)\b",
     r"\bas an ai\b",
-)
-INSTALL_KEYWORDS = (
-    "winget", "choco", "scoop", "pip install", "pip3 install", "npm install",
-    "docker compose", "docker pull", "msiexec", "install", "download",
-    "curl", "tar ", "enable-windowsoptionalfeature", "wsl",
-)
-SYSTEM_PATH_MARKERS = (
-    "c:\\windows", "c:/windows", "\\system32", "\\syswow64", "\\program files",
-    "\\programdata", "hklm:", "reg add", "reg delete", "sc config", "sc stop",
-    "sc delete", "bcdedit", "diskpart", "takeown", "icacls",
 )
 BLOCKED_SUBSTRINGS = (
     "shutdown", "restart-computer", "stop-computer", "wsl --shutdown",
@@ -153,9 +112,7 @@ CODING_KEYWORDS = (
     "kood", "skript", "paranda", "viga", "funktsioon", "kirjuta", "loo",
 )
 
-ACTIVE_TOOL_TAG = ""
 ACTIVE_STEP_TAG = ""
-ACTIVE_ACTIVITY_LABEL = "Working..."
 TASK_PLAN: list[dict[str, str]] = []
 EDITABLE_FILES: set[str] = set()
 READONLY_FILES: set[str] = set()
@@ -394,11 +351,11 @@ def select_model_for_prompt(user_text: str, current_model: str) -> str:
     return CODER_MODEL if is_coding_task(user_text) else PRIMARY_MODEL
 
 
-def ui_width(max_w: int = 92, min_w: int = 56) -> int:
+def ui_width(max_w: int = 104, min_w: int = 56) -> int:
     try:
-        cols = shutil.get_terminal_size((92, 36)).columns
+        cols = shutil.get_terminal_size((104, 36)).columns
     except Exception:
-        cols = 92
+        cols = 104
     return max(min_w, min(cols - 2, max_w))
 
 
@@ -430,33 +387,67 @@ def enable_vt() -> None:
                 pass
 
 
+def _box_row(content: str, inner_w: int) -> str:
+    vis = vis_len(content)
+    if vis <= inner_w:
+        return f"  {BORDER_FG}│{RESET}{content}{' ' * (inner_w - vis)}{BORDER_FG}│{RESET}"
+    clipped = strip_ansi(content)[: max(1, inner_w - 1)] + "…"
+    return f"  {BORDER_FG}│{RESET}{CODE_FG}{clipped}{RESET}{BORDER_FG}│{RESET}"
+
+
 def render_startup_banner(active_model: str, status_tag: str = "READY") -> None:
-    w = ui_width(max_w=92, min_w=56)
+    w = ui_width(max_w=104, min_w=56)
     inner_w = w - 4
 
-    top = f"  {BORDER_FG}╭{'─' * inner_w}╮{RESET}"
-    bot = f"  {BORDER_FG}╰{'─' * inner_w}╯{RESET}"
-
+    top_1 = f"  {BORDER_FG}╭{'─' * inner_w}╮{RESET}"
+    bot_1 = f"  {BORDER_FG}╰{'─' * inner_w}╯{RESET}"
     mode = "cloud" if is_cloud_model(active_model) else "local"
     hdr = f"  {RED}{BOLD}{APP_NAME}{RESET} {ROSE}{VERSION_LABEL}{RESET}  {DIM}{SLATE}{status_tag.lower()} · {mode}{RESET}"
     sub = f"  {WHITE}{active_model}{RESET}  {DIM}{BORDER_FG}│{RESET}  {DIM}{SLATE}{AGENT_DIR}{RESET}"
 
-    def _row(content: str) -> str:
-        vis = vis_len(content)
-        if vis <= inner_w:
-            return f"  {BORDER_FG}│{RESET}{content}{' ' * (inner_w - vis)}{BORDER_FG}│{RESET}"
-        clipped = strip_ansi(content)[: max(1, inner_w - 1)] + "…"
-        return f"  {BORDER_FG}│{RESET}{CODE_FG}{clipped}{RESET}{BORDER_FG}│{RESET}"
+    top_2 = f"  {DIM}{BORDER_FG}╭{'─' * inner_w}╮{RESET}"
+    sep_2 = f"  {DIM}{BORDER_FG}├{'─' * inner_w}┤{RESET}"
+    bot_2 = f"  {DIM}{BORDER_FG}╰{'─' * inner_w}╯{RESET}"
 
-    print("\n".join(["", top, _row(hdr), _row(sub), bot, ""]), flush=True)
+    route_lbl = "ON" if AUTO_ROUTE else "OFF"
+    commit_lbl = "ON" if AUTO_COMMIT else "OFF"
+    cfg_line = (
+        f"  {SLATE}models{RESET} {CODE_FG}{PRIMARY_MODEL}{RESET} / {CYAN}{CODER_MODEL}{RESET} / {ROSE}{FALLBACK_MODEL}{RESET}"
+        f"  {DIM}{BORDER_FG}│{RESET}  {SLATE}route{RESET} {GREEN if AUTO_ROUTE else YELLOW}{route_lbl}{RESET}"
+        f"  {SLATE}git{RESET} {GREEN if AUTO_COMMIT else SLATE}{commit_lbl}{RESET}"
+    )
+    lim_line = (
+        f"  {SLATE}ctx{RESET} {WHITE}{NUM_CTX}{RESET}  {SLATE}out{RESET} {WHITE}{NUM_PREDICT}{RESET}"
+        f"  {SLATE}steps{RESET} {WHITE}{MAX_AGENT_STEPS}{RESET}  {SLATE}timeout{RESET} {WHITE}{DEFAULT_CMD_TIMEOUT_SEC}s{RESET}"
+        f"  {DIM}{BORDER_FG}│{RESET}  {SLATE}cloud{RESET} {CODE_FG}openai/ anthropic/ gemini/ openrouter/{RESET}"
+    )
+    cmd_1 = f"  {ROSE}ctx{RESET}   {DIM}{SLATE}/add  /read  /drop  /files  /map{RESET}"
+    cmd_2 = f"  {ROSE}edit{RESET}  {DIM}{SLATE}/apply  /diff  /commit  /undo  /autocommit  /test{RESET}"
+    cmd_3 = f"  {ROSE}sys{RESET}   {DIM}{SLATE}/auto  /coder  /uncensored  /heavy  /model  /memory  /clear  /exit{RESET}"
+
+    print("\n".join([
+        "",
+        top_1,
+        _box_row(hdr, inner_w),
+        _box_row(sub, inner_w),
+        bot_1,
+        top_2,
+        _box_row(cfg_line, inner_w),
+        _box_row(lim_line, inner_w),
+        sep_2,
+        _box_row(cmd_1, inner_w),
+        _box_row(cmd_2, inner_w),
+        _box_row(cmd_3, inner_w),
+        bot_2,
+        "",
+    ]), flush=True)
 
 
 def ui_badge(tag: str, color: str, detail: str = "") -> None:
     ts = now_clock()
     w = ui_width()
     step_part = f"{_format_step_tag(ACTIVE_STEP_TAG)} " if ACTIVE_STEP_TAG else ""
-    tool_tag = f"{ROSE}[{ACTIVE_TOOL_TAG}]{RESET} " if ACTIVE_TOOL_TAG else ""
-    left = f"  {CARD_ACCENT}▸{RESET} {PANEL_BG}{color}{BOLD} {tag:<9} {RESET} {DIM}{SLATE}{ts}{RESET} {step_part}{tool_tag}"
+    left = f"  {CARD_ACCENT}▸{RESET} {PANEL_BG}{color}{BOLD} {tag:<9} {RESET} {DIM}{SLATE}{ts}{RESET} {step_part}"
     if detail:
         max_det = max(18, w - vis_len(left) - 2)
         trimmed = detail if len(detail) <= max_det else detail[: max_det - 1] + "…"
@@ -572,25 +563,16 @@ def _format_rose_buffer_anim(tick: int, width: int = 6) -> str:
 
 
 class ThinkingSpinner:
-    def __init__(self, label: Optional[str] = None, on_stall: Optional[Callable[[float], None]] = None, style_index: Optional[int] = None) -> None:
-        self.label = (label or ACTIVE_ACTIVITY_LABEL or "Working...").strip()
-        self.on_stall = on_stall
+    def __init__(self, label: Optional[str] = None, style_index: Optional[int] = None) -> None:
+        self.label = (label or "Working...").strip()
         self.start = time.monotonic()
         self.stop_event = threading.Event()
         self.idx = 0 if style_index is None else (style_index % len(BUFFER_SLASH_FRAMES))
-        self.warned_stall = False
         self.thread = threading.Thread(target=self._loop, daemon=True)
 
     def _render_frame(self) -> None:
         elapsed = time.monotonic() - self.start
         step_part = f"{_format_step_tag(ACTIVE_STEP_TAG)} " if ACTIVE_STEP_TAG else ""
-        if elapsed >= STALL_WARN_SEC and not self.warned_stall:
-            self.warned_stall = True
-            if self.on_stall:
-                try:
-                    self.on_stall(elapsed)
-                except Exception:
-                    pass
         stall_part = f" {YELLOW}{BOLD}[SLOW {elapsed:.0f}s]{RESET}" if elapsed >= STALL_WARN_SEC else f" {DIM}{SLATE}({elapsed:.1f}s){RESET}"
         sys.stdout.write(f"\r\033[2K  {CARD_ACCENT}│{RESET} {_format_rose_buffer_anim(self.idx, 6)} {step_part}{WHITE}{self.label}{RESET}{stall_part}")
         sys.stdout.flush()
