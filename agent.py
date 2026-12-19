@@ -20,14 +20,21 @@ except ImportError:
     litellm = None
     LITELLM_AVAILABLE = False
 
+try:
+    import tkinter as tk
+    from tkinter import filedialog
+except ImportError:
+    tk = None
+    filedialog = None
+
 VERSION_LABEL = "V2.0"
 APP_NAME = "LOCAL AGENT"
 VERSION = f"{APP_NAME} {VERSION_LABEL}"
 
-PRIMARY_MODEL = "qwen3.5:9b"
-CODER_MODEL = "qwen2.5-coder:14b"
-FALLBACK_MODEL = "dolphin-llama3:8b"
-HEAVY_MODEL = "gemini-4-hydrogen"
+PRIMARY_MODEL = os.getenv("LOCAL_AGENT_PRIMARY_MODEL", "qwen3.5:9b")
+CODER_MODEL = os.getenv("LOCAL_AGENT_CODER_MODEL", "qwen2.5-coder:14b")
+FALLBACK_MODEL = os.getenv("LOCAL_AGENT_FALLBACK_MODEL", "dolphin-llama3:8b")
+HEAVY_MODEL = os.getenv("LOCAL_AGENT_HEAVY_MODEL", "gemini-4-hydrogen")
 
 CLOUD_PREFIXES = (
     "openai/", "anthropic/", "gemini/", "openrouter/",
@@ -423,7 +430,7 @@ def render_startup_banner(active_model: str, status_tag: str = "READY") -> None:
     )
     cmd_1 = f"  {ROSE}ctx{RESET}   {DIM}{SLATE}/add  /read  /drop  /files  /map{RESET}"
     cmd_2 = f"  {ROSE}edit{RESET}  {DIM}{SLATE}/apply  /diff  /commit  /undo  /autocommit  /test{RESET}"
-    cmd_3 = f"  {ROSE}sys{RESET}   {DIM}{SLATE}/auto  /coder  /uncensored  /heavy  /model  /memory  /clear  /exit{RESET}"
+    cmd_3 = f"  {ROSE}sys{RESET}   {DIM}{SLATE}/prompt  /auto  /coder  /uncensored  /heavy  /model  /memory  /clear  /exit{RESET}"
 
     print("\n".join([
         "",
@@ -533,6 +540,143 @@ def render_response_card(model_name: str, content: str) -> None:
             _emit(wl)
     _emit("")
     print(f"{bot_rule}\n", flush=True)
+
+
+def _prompt_via_editor(initial_text: str = "") -> Optional[str]:
+    ensure_workspace()
+    tmp_path = os.path.join(TMP_DIR, "prompt_input.txt")
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            f.write(initial_text)
+        npp = shutil.which("notepad++") or shutil.which("notepad++.exe")
+        if npp:
+            subprocess.run([npp, tmp_path], check=False)
+        else:
+            subprocess.run(["notepad.exe", tmp_path], check=False)
+        with open(tmp_path, "r", encoding="utf-8", errors="replace") as f:
+            val = f.read().strip()
+        return val or None
+    except Exception:
+        return None
+    finally:
+        try:
+            if os.path.isfile(tmp_path):
+                os.remove(tmp_path)
+        except Exception:
+            pass
+
+
+def open_prompt_window(title: str = f"{VERSION} // PROMPT", initial_text: str = "") -> Optional[str]:
+    if tk is None:
+        return _prompt_via_editor(initial_text)
+    submitted: dict[str, Any] = {"text": None}
+    try:
+        root = tk.Tk()
+    except Exception:
+        return _prompt_via_editor(initial_text)
+
+    root.title(title)
+    root.geometry("1040x680")
+    root.minsize(720, 420)
+    root.configure(bg="#09090B")
+    root.attributes("-topmost", True)
+
+    font_size = 11
+    header = tk.Frame(root, bg="#141418", padx=14, pady=10)
+    header.pack(fill="x")
+    tk.Label(
+        header,
+        text="LARGE PROMPT EDITOR  ·  Ctrl+Enter = Send  ·  Esc = Cancel",
+        bg="#141418",
+        fg="#EF4444",
+        font=("Consolas", 10, "bold"),
+    ).pack(side="left")
+
+    stats_lbl = tk.Label(header, text="0 chars · 0 lines", bg="#141418", fg="#94A3B8", font=("Consolas", 9))
+    stats_lbl.pack(side="right")
+
+    editor_wrap = tk.Frame(root, bg="#141418", highlightbackground="#27272A", highlightthickness=1)
+    editor_wrap.pack(fill="both", expand=True, padx=14, pady=(8, 10))
+
+    y_scroll = tk.Scrollbar(editor_wrap, orient="vertical")
+    y_scroll.pack(side="right", fill="y")
+
+    text_box = tk.Text(
+        editor_wrap,
+        bg="#09090B",
+        fg="#F8FAFC",
+        insertbackground="#EF4444",
+        font=("Consolas", font_size),
+        wrap="word",
+        undo=True,
+        relief="flat",
+        padx=14,
+        pady=12,
+        yscrollcommand=y_scroll.set,
+    )
+    text_box.pack(side="left", fill="both", expand=True)
+    y_scroll.config(command=text_box.yview)
+
+    if initial_text:
+        text_box.insert("1.0", initial_text)
+
+    def _update_stats(_event=None) -> None:
+        raw = text_box.get("1.0", "end-1c")
+        lines = 0 if not raw else raw.count("\n") + 1
+        stats_lbl.config(text=f"{len(raw)} chars · {lines} lines")
+
+    def _zoom(delta: int) -> str:
+        nonlocal font_size
+        font_size = max(9, min(22, font_size + delta))
+        text_box.configure(font=("Consolas", font_size))
+        return "break"
+
+    def _load_file() -> None:
+        if filedialog is None:
+            return
+        fp = filedialog.askopenfilename(initialdir=AGENT_DIR, title="Load text into prompt")
+        if fp:
+            try:
+                with open(fp, "r", encoding="utf-8", errors="replace") as f:
+                    text_box.insert("end", f.read())
+                _update_stats()
+            except Exception:
+                pass
+
+    def _clear_box() -> None:
+        text_box.delete("1.0", "end")
+        _update_stats()
+
+    def _send(_event=None) -> str:
+        val = text_box.get("1.0", "end-1c").strip()
+        submitted["text"] = val or None
+        root.destroy()
+        return "break"
+
+    def _cancel(_event=None) -> str:
+        root.destroy()
+        return "break"
+
+    text_box.bind("<KeyRelease>", _update_stats)
+    text_box.bind("<Control-Return>", _send)
+    text_box.bind("<Control-plus>", lambda _e: _zoom(1))
+    text_box.bind("<Control-minus>", lambda _e: _zoom(-1))
+    text_box.bind("<Escape>", _cancel)
+
+    footer = tk.Frame(root, bg="#09090B", padx=14)
+    footer.pack(fill="x", pady=(0, 12))
+    tk.Button(footer, text="A-", command=lambda: _zoom(-1), bg="#18181B", fg="#E4E4E7", relief="flat", padx=10, pady=6).pack(side="left", padx=(0, 6))
+    tk.Button(footer, text="A+", command=lambda: _zoom(1), bg="#18181B", fg="#E4E4E7", relief="flat", padx=10, pady=6).pack(side="left", padx=(0, 6))
+    tk.Button(footer, text="Load File", command=_load_file, bg="#18181B", fg="#E4E4E7", relief="flat", padx=12, pady=6).pack(side="left", padx=(0, 6))
+    tk.Button(footer, text="Clear", command=_clear_box, bg="#18181B", fg="#E4E4E7", relief="flat", padx=12, pady=6).pack(side="left")
+
+    tk.Button(footer, text="Cancel (Esc)", command=_cancel, bg="#18181B", fg="#E4E4E7", relief="flat", padx=14, pady=6).pack(side="right", padx=(8, 0))
+    tk.Button(footer, text="Send (Ctrl+Enter)", command=_send, bg="#EF4444", fg="#FFFFFF", relief="flat", padx=18, pady=6).pack(side="right")
+
+    _update_stats()
+    text_box.focus_set()
+    root.mainloop()
+    return submitted["text"]
 
 
 def _format_step_tag(step_tag: str) -> str:
@@ -959,6 +1103,15 @@ def main() -> None:
         low_in = re.sub(r"\s+", " ", user_in.lower()).strip()
         if low_in in ("/exit", "exit", "quit"):
             break
+        if low_in == "/help":
+            render_startup_banner(active_model, status_tag="HELP")
+            continue
+        if low_in == "/prompt" or low_in.startswith("/prompt "):
+            init_txt = user_in[7:].strip() if low_in.startswith("/prompt ") else ""
+            prompt_txt = open_prompt_window(initial_text=init_txt)
+            if not prompt_txt:
+                continue
+            user_in = prompt_txt
         if low_in.startswith("/add "):
             f = user_in[5:].strip()
             EDITABLE_FILES.add(f); READONLY_FILES.discard(f)
