@@ -11,7 +11,7 @@ Autonomous Windows CLI coding & execution agent powered by **Ollama** (local mod
 - **Git & Verification:** `/diff`, `/commit`, `/undo`, `/autocommit`, and `/test` (`py_compile` + `pytest`/`unittest`).
 - **Large Prompt Window:** `/prompt` opens a 1040x680 editor (`Ctrl+Enter` send, `Esc` cancel, `A+/A-` zoom, file load).
 
-## Install (Repo + All Packages + API Keys)
+## Install (Repo + All Packages + Local Models + API Keys)
 
 ```powershell
 $src = "$env:USERPROFILE\local-agent-src"
@@ -19,9 +19,17 @@ if (Test-Path $src) { Remove-Item $src -Recurse -Force }
 git clone https://github.com/angro-raja/cmd-localagent.git "$src"
 powershell -ExecutionPolicy Bypass -File "$src\install.ps1"
 
-# Optional: explicit package install (matches requirements.txt)
+# Explicit package install (matches requirements.txt)
 py -3 -m pip install --upgrade pip
 py -3 -m pip install ollama litellm tree-sitter tree-sitter-language-pack prompt_toolkit rich
+
+# Local Ollama models
+ollama pull qwen3.5:9b
+ollama pull qwen2.5-coder:14b
+ollama pull dolphin-llama3:8b
+
+# Verify installed models
+ollama list
 
 # Optional: Cloud API keys (set only providers you use)
 $env:OPENAI_API_KEY = "sk-..."
