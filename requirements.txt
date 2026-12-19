@@ -1,4 +1,4 @@
-﻿ollama
+ollama
 litellm
 tree-sitter
 tree-sitter-language-pack

@@ -1,26 +1,34 @@
+[CmdletBinding()]
+param([switch]$SkipPip, [switch]$Quiet)
 $ErrorActionPreference = "Stop"
-$ProgressPreference = "SilentlyContinue"
-$raw = "https://raw.githubusercontent.com/angro-raja/cmd-localagent/main"
-$dir = Join-Path $env:LOCALAPPDATA "local-agent"
 
-New-Item -ItemType Directory -Force -Path $dir | Out-Null
+$srcDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+if (-not $srcDir -or -not (Test-Path $srcDir)) { $srcDir = (Get-Location).Path }
 
-foreach ($f in @("agent.py", "agent.bat", "ai.bat")) {
-    Invoke-WebRequest -Uri "$raw/$f" -OutFile (Join-Path $dir $f) -UseBasicParsing
+$destDir = Join-Path $env:USERPROFILE "local-agent"
+New-Item -ItemType Directory -Force -Path $destDir | Out-Null
+
+foreach ($f in @("agent.py", "agent.bat", "ai.bat", "requirements.txt", "README.md", "install.ps1", "uninstall.ps1")) {
+    $srcFile = Join-Path $srcDir $f
+    if (Test-Path $srcFile) { Copy-Item $srcFile (Join-Path $destDir $f) -Force }
 }
 
-$uPath = [Environment]::GetEnvironmentVariable("Path", "User")
-$parts = @()
-if ($uPath) {
-    $parts = $uPath.Split(";") | Where-Object { $_.Trim() -ne "" }
-}
-$norm = $dir.TrimEnd("\")
-if (-not ($parts | Where-Object { $_.TrimEnd("\") -ieq $norm })) {
-    [Environment]::SetEnvironmentVariable("Path", (($parts + $dir) -join ";"), "User")
-}
-if (-not (($env:Path -split ";") | Where-Object { $_.TrimEnd("\") -ieq $norm })) {
-    $env:Path = "$env:Path;$dir"
+if (-not $SkipPip -and (Test-Path (Join-Path $destDir "requirements.txt"))) {
+    if (-not $Quiet) { Write-Output "[INFO] Installing Python dependencies..." }
+    py -3 -m pip install --upgrade pip | Out-Null
+    py -3 -m pip install -r (Join-Path $destDir "requirements.txt")
 }
 
-Write-Output "Installed LOCAL AGENT V1.0 to $dir"
-Write-Output "Open a new CMD window and run: agent or ai"
+$destNorm = $destDir.TrimEnd("\")
+$userParts = @(([Environment]::GetEnvironmentVariable("Path", "User") -split ";") | Where-Object { $_.Trim() -ne "" })
+if (-not ($userParts | Where-Object { $_.TrimEnd("\") -ieq $destNorm })) {
+    [Environment]::SetEnvironmentVariable("Path", (($userParts + $destDir) -join ";"), "User")
+}
+if (-not (($env:Path -split ";") | Where-Object { $_.TrimEnd("\") -ieq $destNorm })) {
+    $env:Path = "$env:Path;$destDir"
+}
+
+if (-not $Quiet) {
+    Write-Output "[OK] Installed -> $destDir"
+    Write-Output "[INFO] Open a new CMD window and run: agent  (or ai)"
+}
