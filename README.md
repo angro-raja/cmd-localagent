@@ -1,22 +1,40 @@
 # cmd-localagent (V2.0)
 
-Autonomous Windows CLI coding & execution agent powered by **Ollama** (local models) and **LiteLLM** (cloud APIs), featuring Aider-style Repo Map, multi-file `SEARCH/REPLACE` patching, editable/read-only context, Git auto-commit/undo, and test verification.
-
-<img width="1272" height="477" alt="image" src="https://github.com/user-attachments/assets/b08cc1e7-3d44-49f8-a8d5-1f923243912e" />
+Autonomous Windows CLI coding & execution agent powered by **Ollama** (local models) and **LiteLLM** (cloud APIs), featuring Aider-style Repo Map, multi-file `SEARCH/REPLACE` patching, editable/read-only context, Git auto-commit/undo, large `/prompt` editor window, and test verification.
 
 ## Features
 
 - **Local + Cloud Models:** Ollama routing (`qwen3.5:9b`, `qwen2.5-coder:14b`, `dolphin-llama3:8b`) and Cloud APIs via `litellm` (`openai/`, `anthropic/`, `gemini/`, `openrouter/`).
 - **Aider-style Editing:** Cached AST Repo Map, multi-file `SEARCH/REPLACE` blocks, `/add` / `/read` / `/drop` context.
 - **Git & Verification:** `/diff`, `/commit`, `/undo`, `/autocommit`, and `/test` (`py_compile` + `pytest`/`unittest`).
+- **Large Prompt Window:** `/prompt` opens a 1040x680 editor (`Ctrl+Enter` send, `Esc` cancel, `A+/A-` zoom, file load).
 
-## Install
+## Install (Repo + All Packages + API Keys)
 
 ```powershell
 $src = "$env:USERPROFILE\local-agent-src"
 if (Test-Path $src) { Remove-Item $src -Recurse -Force }
 git clone https://github.com/angro-raja/cmd-localagent.git "$src"
 powershell -ExecutionPolicy Bypass -File "$src\install.ps1"
+
+# Optional: explicit package install (matches requirements.txt)
+py -3 -m pip install --upgrade pip
+py -3 -m pip install ollama litellm tree-sitter tree-sitter-language-pack prompt_toolkit rich
+
+# Optional: Cloud API keys (set only providers you use)
+$env:OPENAI_API_KEY = "sk-..."
+$env:ANTHROPIC_API_KEY = "sk-ant-..."
+$env:GEMINI_API_KEY = "AIza..."
+$env:OPENROUTER_API_KEY = "sk-or-..."
+```
+
+### Persist API Keys for Future Sessions (Optional)
+
+```powershell
+[Environment]::SetEnvironmentVariable("OPENAI_API_KEY", "sk-...", "User")
+[Environment]::SetEnvironmentVariable("ANTHROPIC_API_KEY", "sk-ant-...", "User")
+[Environment]::SetEnvironmentVariable("GEMINI_API_KEY", "AIza...", "User")
+[Environment]::SetEnvironmentVariable("OPENROUTER_API_KEY", "sk-or-...", "User")
 ```
 
 ## Uninstall
@@ -30,15 +48,6 @@ powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\local-agent\uninstall
 ```cmd
 agent
 ai
-```
-
-### Cloud API Keys (Optional)
-
-```powershell
-$env:OPENAI_API_KEY = "sk-..."
-$env:ANTHROPIC_API_KEY = "sk-ant-..."
-$env:GEMINI_API_KEY = "AIza..."
-$env:OPENROUTER_API_KEY = "sk-or-..."
 ```
 
 Switch models inside the agent:
@@ -64,13 +73,14 @@ Switch models inside the agent:
 /undo            Revert last commit
 /autocommit      Toggle auto-commit
 /test            Run py_compile + pytest/unittest
+/prompt [text]   Open large multiline prompt window
+/help            Show startup & command reference banners
 /auto            Toggle auto model routing
 /coder           Switch to coding model
 /uncensored      Switch to fallback model
+/heavy           Switch to heavy model
 /model <name>    Switch model manually (local or cloud)
-/prompt          Open multiline prompt window
-/config          Show/update runtime config
-/restart         Restart Ollama service
+/memory          Consolidate persistent lessons
 /clear           Clear context & screen
 /exit            Exit
 ```
