@@ -1,3 +1,4 @@
+import ast
 import datetime
 import hashlib
 import json
@@ -19,7 +20,7 @@ try:
 except ImportError:
     tk = None
 
-VERSION_LABEL = "V1.0"
+VERSION_LABEL = "V2.0"
 APP_NAME = "LOCAL AGENT"
 VERSION = f"{APP_NAME} {VERSION_LABEL}"
 
@@ -29,7 +30,7 @@ FALLBACK_MODEL = "dolphin-llama3:8b"
 HEAVY_MODEL = "gemini-4-hydrogen"
 
 AUTO_ROUTE = True
-
+AUTO_COMMIT = os.getenv("LOCAL_AGENT_AUTOCOMMIT", "1").strip() in ("1", "true", "yes")
 OPEN_IN_EDITOR = os.getenv("LOCAL_AGENT_OPEN_EDITOR", "0").strip() in ("1", "true", "yes")
 
 AGENT_DIR = os.path.abspath(os.path.join(os.path.expanduser("~"), "local-agent"))
@@ -37,6 +38,7 @@ TMP_DIR = os.path.join(AGENT_DIR, ".tmp")
 MEMORY_DIR = os.path.join(AGENT_DIR, ".memory")
 MEMORY_FILE = os.path.join(MEMORY_DIR, "memory.json")
 META_FILE = os.path.join(AGENT_DIR, "tools_meta.json")
+REPOMAP_CACHE = os.path.join(MEMORY_DIR, "repomap.json")
 
 HELPER_BAT = os.path.join(AGENT_DIR, "agent-helper.bat")
 HELPER_PY = os.path.join(AGENT_DIR, "agent-helper.py")
@@ -46,6 +48,11 @@ DETACHED_PROCESS = getattr(subprocess, "DETACHED_PROCESS", 0)
 CREATE_NEW_PROCESS_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 SW_HIDE = getattr(subprocess, "SW_HIDE", 0)
 STARTF_USESHOWWINDOW = getattr(subprocess, "STARTF_USESHOWWINDOW", 0)
+
+SEARCH_REPLACE_RE = re.compile(
+    r"(?:```[^\n]*\n)?(?P<path>[^\n`]+)\n<<<<<<< SEARCH\n(?P<search>.*?)\n=======\n(?P<replace>.*?)\n>>>>>>> REPLACE(?:\n```)?",
+    re.DOTALL,
+)
 
 
 def _hidden_startupinfo() -> Any:
@@ -133,23 +140,21 @@ BAR_FILL_2 = "\033[38;2;185;28;28m"
 BAR_FILL_3 = "\033[38;2;239;68;68m"
 BAR_EMPTY = "\033[38;2;58;20;24m"
 
-NUM_CTX = 4096
-NUM_PREDICT = 1200
+NUM_CTX = 8192
+NUM_PREDICT = 2048
 OLLAMA_KEEP_ALIVE = "10m"
-OLLAMA_CALL_TIMEOUT_SEC = 120.0
+OLLAMA_CALL_TIMEOUT_SEC = 180.0
 MODEL_WARMUP_TIMEOUT_SEC = 60.0
-MAX_AGENT_STEPS = 12
-DEFAULT_CMD_TIMEOUT_SEC = 20
+MAX_AGENT_STEPS = 16
+DEFAULT_CMD_TIMEOUT_SEC = 30
 DEFAULT_INSTALL_TIMEOUT_SEC = 120
 STALL_WARN_SEC = 35.0
-MAX_STALL_ABORTS = 4
-MAX_FILE_READ_CHARS = 24000
-MAX_COMMAND_OUTPUT_CHARS = 2000
-MAX_SEARCH_FILE_BYTES = 200_000
-MAX_SEARCH_MATCHES = 25
-MAX_REPEATED_FAILURE_PATTERN = 2
-MAX_CONTEXT_MESSAGES = 12
-MAX_LESSONS = 60
+MAX_FILE_READ_CHARS = 32000
+MAX_COMMAND_OUTPUT_CHARS = 3200
+MAX_SEARCH_FILE_BYTES = 300_000
+MAX_SEARCH_MATCHES = 40
+MAX_CONTEXT_MESSAGES = 16
+MAX_LESSONS = 80
 HELPER_TIMEOUT_SEC = 180
 
 SKIP_EXTENSIONS = {
@@ -164,7 +169,6 @@ REFUSAL_PATTERNS = (
     r"\bi\s*(?:cannot|can't|won't|will not|am unable to|cannot fulfill|cannot assist)\b",
     r"\bi['’]?m\s*(?:sorry|unable|not able)\b",
     r"\bas an ai\b",
-    r"\b(?:against my|violates|ethical guidelines|safety guidelines|inappropriate|explicit content|nsfw)\b",
 )
 
 INSTALL_KEYWORDS = (
@@ -201,20 +205,9 @@ ACTIVE_TOOL_TAG = ""
 ACTIVE_STEP_TAG = ""
 ACTIVE_ACTIVITY_LABEL = "Working..."
 TASK_PLAN: list[dict[str, str]] = []
-AWAITING_CONTINUE_HINT = False
-
-
-@dataclass
-class CommandRecord:
-    timestamp: str
-    command: str
-    normalized_command: str
-    exit_code: int
-    duration_sec: float
-    elevated: bool
-    is_install: bool
-    output_preview: str
-    error_preview: str = ""
+EDITABLE_FILES: set[str] = set()
+READONLY_FILES: set[str] = set()
+LAST_EDITED_FILES: list[str] = []
 
 
 def now_clock() -> str:
@@ -237,32 +230,78 @@ def ensure_workspace() -> str:
     return AGENT_DIR
 
 
-def preflight_workspace_scan(max_depth: int = 2) -> str:
+def _extract_python_symbols(path: str) -> list[str]:
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            tree = ast.parse(f.read(), filename=path)
+    except Exception:
+        return []
+    syms: list[str] = []
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            methods = [n.name for n in node.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+            suffix = f"({', '.join(methods[:6])})" if methods else ""
+            syms.append(f"class {node.name}{suffix}")
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            args = [a.arg for a in node.args.args[:5]]
+            syms.append(f"def {node.name}({', '.join(args)})")
+    return syms[:18]
+
+
+def build_repo_map(max_files: int = 120, force: bool = False) -> str:
     ensure_workspace()
-    entries: list[str] = []
-    base_depth = len(os.path.abspath(AGENT_DIR).split(os.sep))
+    current_files: dict[str, tuple[int, int]] = {}
     for root, dirs, files in os.walk(AGENT_DIR):
-        cur_depth = len(os.path.abspath(root).split(os.sep)) - base_depth
         dirs[:] = [d for d in sorted(dirs) if d not in SKIP_DIRS]
-        if cur_depth >= max_depth:
-            dirs[:] = []
-        rel_root = os.path.relpath(root, AGENT_DIR)
-        prefix = "" if rel_root == "." else rel_root + "\\"
-        for d in dirs:
-            entries.append(f"{prefix}{d}\\")
-            if len(entries) >= 80:
-                break
-        if len(entries) >= 80:
-            break
         for fn in sorted(files):
-            entries.append(f"{prefix}{fn}")
-            if len(entries) >= 80:
+            ext = os.path.splitext(fn)[1].lower()
+            if ext in SKIP_EXTENSIONS:
+                continue
+            full = os.path.join(root, fn)
+            rel = os.path.relpath(full, AGENT_DIR).replace("\\", "/")
+            try:
+                st = os.stat(full)
+                current_files[rel] = (st.st_size, int(st.st_mtime))
+            except OSError:
+                continue
+            if len(current_files) >= max_files:
                 break
-        if len(entries) >= 80:
+        if len(current_files) >= max_files:
             break
-    if not entries:
-        return f"WORKSPACE SNAPSHOT ({AGENT_DIR}): empty"
-    return f"WORKSPACE SNAPSHOT ({AGENT_DIR}, pre-checked):\n" + "\n".join(f"- {e}" for e in entries)
+
+    cache: dict[str, Any] = {}
+    if not force and os.path.isfile(REPOMAP_CACHE):
+        try:
+            with open(REPOMAP_CACHE, "r", encoding="utf-8") as f:
+                cache = json.load(f)
+        except Exception:
+            cache = {}
+
+    cached_entries: dict[str, Any] = cache.get("entries") if isinstance(cache.get("entries"), dict) else {}
+    new_entries: dict[str, Any] = {}
+    lines: list[str] = []
+
+    for rel in sorted(current_files.keys()):
+        size, mtime = current_files[rel]
+        full = os.path.join(AGENT_DIR, rel.replace("/", os.sep))
+        prev = cached_entries.get(rel)
+        if isinstance(prev, dict) and prev.get("size") == size and prev.get("mtime") == mtime:
+            syms = list(prev.get("symbols") or [])
+        else:
+            syms = _extract_python_symbols(full) if rel.endswith(".py") else []
+        new_entries[rel] = {"size": size, "mtime": mtime, "symbols": syms}
+        if syms:
+            lines.append(f"- {rel}: " + ", ".join(syms[:8]))
+        else:
+            lines.append(f"- {rel}")
+
+    try:
+        with open(REPOMAP_CACHE, "w", encoding="utf-8") as f:
+            json.dump({"updated_at": now_iso(), "entries": new_entries}, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+    return f"REPO MAP ({AGENT_DIR}, {len(lines)} files):\n" + "\n".join(lines[:max_files])
 
 
 def load_memory() -> dict[str, list[Any]]:
@@ -371,12 +410,27 @@ def _relevant_lessons_block(user_prompt: str) -> str:
         top = [str(item.get("summary")) for item in lessons[-3:] if isinstance(item, dict) and item.get("summary")]
     if not top:
         return ""
-    return "PERSISTENT LESSONS (avoid repeating past mistakes):\n" + "\n".join(f"- {t}" for t in top)
+    return "PERSISTENT LESSONS:\n" + "\n".join(f"- {t}" for t in top)
+
+
+def _context_files_block() -> str:
+    parts: list[str] = []
+    for tag, files in (("EDITABLE", sorted(EDITABLE_FILES)), ("READONLY", sorted(READONLY_FILES))):
+        for rel in files:
+            try:
+                target = safe_resolve(rel)
+                if os.path.isfile(target):
+                    with open(target, "r", encoding="utf-8", errors="replace") as f:
+                        content = f.read()[:8000]
+                    parts.append(f"--- {tag}: {rel} ---\n{content}")
+            except Exception:
+                continue
+    return "\n\n".join(parts)
 
 
 def is_coding_task(text: str) -> bool:
     low = (text or "").lower()
-    if "```" in low:
+    if "```" in low or "<<<<<<< SEARCH" in text:
         return True
     return any(kw in low for kw in CODING_KEYWORDS)
 
@@ -544,20 +598,21 @@ def restart_ollama_service(silent: bool = False, warm_model: Optional[str] = Non
 
 
 def apply_config_args(raw_args: str) -> str:
-    global NUM_CTX, NUM_PREDICT, OLLAMA_KEEP_ALIVE, MAX_AGENT_STEPS, DEFAULT_CMD_TIMEOUT_SEC, STALL_WARN_SEC
+    global NUM_CTX, NUM_PREDICT, OLLAMA_KEEP_ALIVE, MAX_AGENT_STEPS, DEFAULT_CMD_TIMEOUT_SEC, STALL_WARN_SEC, AUTO_COMMIT
     cleaned = (raw_args or "").strip()
     if not cleaned:
         return (
             f"Context: {NUM_CTX} · MaxOut: {NUM_PREDICT} · Keep-Alive: {OLLAMA_KEEP_ALIVE} · "
-            f"StallGuard: {int(STALL_WARN_SEC)}s · Steps: {MAX_AGENT_STEPS} · CmdTimeout: {DEFAULT_CMD_TIMEOUT_SEC}s"
+            f"StallGuard: {int(STALL_WARN_SEC)}s · Steps: {MAX_AGENT_STEPS} · CmdTimeout: {DEFAULT_CMD_TIMEOUT_SEC}s · "
+            f"AutoCommit: {'ON' if AUTO_COMMIT else 'OFF'}"
         )
     pairs = re.findall(r"([a-zA-Z0-9_-]+)\s*(?:=|\s+)\s*([^\s,;]+)", cleaned)
     if not pairs:
-        return "invalid syntax · use: /config maxout=1200 keep=10m steps=12 ctx=4096 timeout=20 stall=35"
+        return "invalid syntax · use: /config maxout=2048 keep=10m steps=16 ctx=8192 timeout=30 autocommit=on"
     changes: list[str] = []
     for k_raw, v_raw in pairs:
         key = k_raw.strip().lower().replace("-", "_")
-        val = v_raw.strip()
+        val = v_raw.strip().lower()
         if key in ("maxout", "max_out", "predict", "num_predict") and val.isdigit():
             n = int(val)
             if 128 <= n <= 8192:
@@ -573,43 +628,100 @@ def apply_config_args(raw_args: str) -> str:
                 changes.append(f"Steps={n}")
         elif key in ("ctx", "context", "num_ctx") and val.isdigit():
             n = int(val)
-            if 1024 <= n <= 16384:
+            if 1024 <= n <= 32768:
                 NUM_CTX = n
                 changes.append(f"Context={n}")
         elif key in ("timeout", "cmd_timeout"):
-            raw_n = val.rstrip("sS")
+            raw_n = val.rstrip("s")
             if raw_n.isdigit() and 5 <= int(raw_n) <= 300:
                 DEFAULT_CMD_TIMEOUT_SEC = int(raw_n)
                 changes.append(f"CmdTimeout={DEFAULT_CMD_TIMEOUT_SEC}s")
-        elif key in ("stall", "stall_warn"):
-            try:
-                f_val = float(val.rstrip("sS"))
-                if 5.0 <= f_val <= 600.0:
-                    STALL_WARN_SEC = f_val
-                    changes.append(f"StallGuard={int(f_val)}s")
-            except ValueError:
-                pass
+        elif key in ("autocommit", "auto_commit") and val in ("on", "off", "1", "0", "true", "false"):
+            AUTO_COMMIT = val in ("on", "1", "true")
+            changes.append(f"AutoCommit={'ON' if AUTO_COMMIT else 'OFF'}")
     return "updated: " + ", ".join(changes) if changes else "no valid keys changed"
+
+
+def _run_git(args: list[str]) -> tuple[int, str]:
+    try:
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=AGENT_DIR,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=20,
+            creationflags=NO_WINDOW,
+            startupinfo=_hidden_startupinfo(),
+        )
+        return proc.returncode, ((proc.stdout or "") + (proc.stderr or "")).strip()
+    except Exception as exc:
+        return 1, str(exc)
+
+
+def auto_commit_edits(reason: str) -> str:
+    if not AUTO_COMMIT:
+        return "auto-commit OFF"
+    code, _ = _run_git(["rev-parse", "--is-inside-work-tree"])
+    if code != 0:
+        return "not a git repo"
+    code, status_out = _run_git(["status", "--porcelain"])
+    if code != 0 or not status_out.strip():
+        return "no changes"
+    _run_git(["add", "-A"])
+    msg = f"agent(v2): {(reason or 'edit').strip()[:64]}"
+    c_code, c_out = _run_git(["commit", "-m", msg])
+    if c_code == 0:
+        ui_badge("GIT COMMIT", GREEN, msg)
+        return f"committed: {msg}"
+    return c_out
+
+
+def apply_search_replace_blocks(text: str) -> dict[str, Any]:
+    applied: list[str] = []
+    failed: list[str] = []
+    for m in SEARCH_REPLACE_RE.finditer(text or ""):
+        rel = m.group("path").strip().strip("`")
+        search = m.group("search")
+        replace = m.group("replace")
+        try:
+            target = safe_resolve(rel)
+        except Exception as exc:
+            failed.append(f"{rel}: {exc}")
+            continue
+        if not os.path.isfile(target):
+            failed.append(f"{rel}: file not found")
+            continue
+        with open(target, "r", encoding="utf-8", errors="replace") as f:
+            original = f.read()
+        if search not in original:
+            failed.append(f"{rel}: SEARCH block not matched")
+            continue
+        updated = original.replace(search, replace, 1)
+        newline_mode = "\r\n" if target.lower().endswith(".bat") else "\n"
+        _write_file_utf8_nobom(target, updated, newline_mode=newline_mode)
+        applied.append(rel)
+        if rel not in LAST_EDITED_FILES:
+            LAST_EDITED_FILES.append(rel)
+        ui_badge("S/R PATCH", GREEN, rel)
+        if target.lower().endswith(".py"):
+            verify_python_script(target)
+    if applied:
+        auto_commit_edits(", ".join(applied))
+    return {"applied": applied, "failed": failed}
 
 
 def render_help_card() -> None:
     lines = [
         f"## {VERSION} Commands (/help)",
-        "- `/auto` — Toggle automatic routing between Primary and Coding models.",
-        "- `/coder` — Switch active model to Coding model (`qwen2.5-coder:14b`).",
-        "- `/uncensored` — Switch active model to Fallback model (`dolphin-llama3:8b`).",
-        "- `/heavy` — Switch active model to Heavy alias (`gemini-4-hydrogen`).",
-        "- `/model <name>` — Switch active Ollama model manually.",
-        "- `/prompt` — Open multiline prompt editor window.",
-        "- `/help+` — Show full agent capabilities, tools, and limits.",
-        "- `/config` — Inspect or update runtime parameters live.",
-        "- `/restart` — Restart Ollama and warm active model.",
-        "- `/plan` — Show current task plan.",
-        "- `/tree` — Show workspace file tree.",
-        "- `/memory` — Consolidate and list recorded lessons.",
-        "- `/compact` — Compact conversation history.",
-        "- `/clear` — Clear screen, plan, and context.",
-        "- `/exit` — Exit cleanly.",
+        "- `/add <file>` / `/read <file>` / `/drop <file>` / `/files` — Manage editable & read-only context.",
+        "- `/map` — Refresh & display AST/symbol repository map.",
+        "- `/apply` — Apply `SEARCH/REPLACE` blocks from the last assistant message.",
+        "- `/diff` / `/commit [msg]` / `/undo` / `/autocommit` — Git workflow controls.",
+        "- `/test` — Run syntax + pytest/unittest verification.",
+        "- `/auto` `/coder` `/uncensored` `/heavy` `/model <name>` — Model routing.",
+        "- `/prompt` `/config` `/restart` `/tree` `/memory` `/compact` `/clear` `/exit`.",
     ]
     render_response_card(f"{VERSION} // /help", "\n".join(lines))
 
@@ -618,9 +730,8 @@ def render_help_plus_card(active_model: str) -> None:
     lines = [
         f"## {VERSION} Full Agent Capabilities (/help+)",
         f"- **Models:** Primary `{PRIMARY_MODEL}`, Coder `{CODER_MODEL}`, Fallback `{FALLBACK_MODEL}`, Heavy `{HEAVY_MODEL}`, Active `{active_model}`.",
-        f"- **Auto Route:** `{'ON' if AUTO_ROUTE else 'OFF'}`.",
-        f"- **Workspace:** `{AGENT_DIR}` with file search, read/patch/write/delete, smoke check, and command runner.",
-        f"- **Limits:** `NUM_CTX={NUM_CTX}`, `NUM_PREDICT={NUM_PREDICT}`, `MAX_AGENT_STEPS={MAX_AGENT_STEPS}`.",
+        f"- **Aider-style features:** Cached Repo Map, `SEARCH/REPLACE` multi-file patcher, EDIT/READ context, Git auto-commit & undo, test loop.",
+        f"- **Workspace:** `{AGENT_DIR}` · **AutoCommit:** `{'ON' if AUTO_COMMIT else 'OFF'}`.",
     ]
     render_response_card(f"{VERSION} // /help+", "\n".join(lines))
 
@@ -794,16 +905,19 @@ class ThinkingSpinner:
 def build_system_prompt(model_name: str, user_prompt: str = "") -> str:
     lessons_txt = _relevant_lessons_block(user_prompt)
     lessons_section = f"\n\n{lessons_txt}" if lessons_txt else ""
-    ws_snapshot = preflight_workspace_scan(max_depth=2)
-    return f"""You are {VERSION}, an autonomous local coding & system execution agent running on {model_name}.
-Workspace: {AGENT_DIR} (full read/write/delete permissions inside {AGENT_DIR}).
+    rmap = build_repo_map(max_files=80)
+    ctx_files = _context_files_block()
+    ctx_section = f"\n\n{ctx_files}" if ctx_files else ""
+    return f"""You are {VERSION}, an aider-capable autonomous local coding & system execution agent running on {model_name}.
+Workspace: {AGENT_DIR}
 
-{ws_snapshot}
+{rmap}{ctx_section}
 
-EXECUTION PROTOCOL:
-1. DELIVER WORKING CODE & LAUNCHER: Write complete, clean code via `write_file` or `patch_file` using workspace-relative paths.
-2. VERIFY PRAGMATICALLY: Run concise verification after changes. Do not repeat failed commands with identical arguments.
-3. BE DIRECT & COMPLETE: Execute steps directly without asking unnecessary permission.{lessons_section}"""
+EDITING PROTOCOL:
+1. Prefer `patch_file` or `apply_search_replace` (`<<<<<<< SEARCH` / `=======` / `>>>>>>> REPLACE`) for surgical edits.
+2. Use `write_file` for new files or full rewrites.
+3. Verify Python edits with `run_tests` or `run_smoke_check`.
+4. Be direct and complete.{lessons_section}"""
 
 
 def _normalize_tool_args(fn_name: str, fn_args: Any) -> dict[str, Any]:
@@ -940,12 +1054,12 @@ def render_startup_banner(active_model: str, status_tag: str = "READY") -> None:
     sub_border = f"  {BORDER_FG}╟{'─' * inner_w}╢{RESET}"
     bot_border = f"  {_build_double_rule(inner_w, '╚', '╝')}"
 
-    title_line = f"  {RED}{BOLD}{APP_NAME}{RESET}  {ROSE}{BOLD}{VERSION_LABEL}{RESET}  {DIM}{SLATE}· CLI Agent (agent / ai){RESET}"
+    title_line = f"  {RED}{BOLD}{APP_NAME}{RESET}  {ROSE}{BOLD}{VERSION_LABEL}{RESET}  {DIM}{SLATE}· Aider-Mode CLI Agent{RESET}"
     line_1 = (
         f"  {SLATE}Status:{RESET} {ROSE}{BOLD}{status_tag}{RESET}"
         f"  {BORDER_FG}│{RESET}  {SLATE}Primary:{RESET} {WHITE}{BOLD}{PRIMARY_MODEL}{RESET}"
         f"  {BORDER_FG}│{RESET}  {SLATE}Coder:{RESET} {CYAN}{CODER_MODEL}{RESET}"
-        f"  {BORDER_FG}│{RESET}  {SLATE}Fallback:{RESET} {ROSE}{FALLBACK_MODEL}{RESET}"
+        f"  {BORDER_FG}│{RESET}  {SLATE}AutoCommit:{RESET} {GREEN if AUTO_COMMIT else YELLOW}{'ON' if AUTO_COMMIT else 'OFF'}{RESET}"
     )
     line_2 = (
         f"  {SLATE}Active:{RESET} {WHITE}{BOLD}{active_model}{RESET}"
@@ -953,8 +1067,7 @@ def render_startup_banner(active_model: str, status_tag: str = "READY") -> None:
         f"  {BORDER_FG}│{RESET}  {SLATE}Workspace:{RESET} {CODE_FG}{AGENT_DIR}{RESET}"
     )
     line_3 = (
-        f"  {DIM}{SLATE}Ctx {NUM_CTX} · Out {NUM_PREDICT} · Steps {MAX_AGENT_STEPS} · "
-        f"/auto /coder /uncensored /heavy /prompt /help /config /restart /clear /exit{RESET}"
+        f"  {DIM}{SLATE}/add /read /drop /map /apply /diff /commit /undo /test /auto /coder /config /clear /exit{RESET}"
     )
 
     rows = [
@@ -1335,26 +1448,8 @@ def set_plan(steps: list[dict[str, str]]) -> str:
     return json.dumps(TASK_PLAN, ensure_ascii=False)
 
 
-def workspace_tree(subdir: str = ".", max_depth: int = 3) -> str:
-    ensure_workspace()
-    base_dir = AGENT_DIR if subdir in ("", ".", "./", ".\\") else safe_resolve(subdir)
-    if not os.path.exists(base_dir):
-        return f"NOT FOUND: {subdir}"
-    lines: list[str] = []
-    base_depth = len(os.path.abspath(base_dir).split(os.sep))
-    for root, dirs, files in os.walk(base_dir):
-        depth = len(os.path.abspath(root).split(os.sep)) - base_depth
-        dirs[:] = [d for d in sorted(dirs) if d not in SKIP_DIRS]
-        if depth >= max(1, min(int(max_depth or 3), 6)):
-            dirs[:] = []
-        prefix = "" if os.path.relpath(root, AGENT_DIR) == "." else os.path.relpath(root, AGENT_DIR) + "\\"
-        for entry in [*[d + "\\" for d in dirs], *sorted(files)]:
-            lines.append(prefix + entry)
-            if len(lines) >= 120:
-                break
-        if len(lines) >= 120:
-            break
-    return "\n".join(lines) if lines else "Workspace empty."
+def repo_map_tool(force: bool = False) -> str:
+    return build_repo_map(max_files=120, force=bool(force))
 
 
 def search_in_files(query: str, subdir: str = ".", extensions: Optional[list[str]] = None) -> str:
@@ -1405,7 +1500,7 @@ def patch_file(filename: str, old_text: str, new_text: str) -> str:
     target = safe_resolve(filename)
     if not os.path.isfile(target):
         return f"NOT FOUND: {filename}"
-    rel = os.path.relpath(target, AGENT_DIR)
+    rel = os.path.relpath(target, AGENT_DIR).replace("\\", "/")
     if _is_important_file(target) and not _confirm_important_file("patch", rel):
         return f"DENIED by user: patching {rel} was cancelled."
     with open(target, "r", encoding="utf-8", errors="replace") as f:
@@ -1416,18 +1511,26 @@ def patch_file(filename: str, old_text: str, new_text: str) -> str:
     updated = original.replace(old_text, new_text, 1)
     newline_mode = "\r\n" if target.lower().endswith(".bat") else "\n"
     _write_file_utf8_nobom(target, updated, newline_mode=newline_mode)
+    if rel not in LAST_EDITED_FILES:
+        LAST_EDITED_FILES.append(rel)
     ui_badge("PATCH", GREEN, rel)
     if target.lower().endswith(".py"):
         ok, msg = verify_python_script(target)
         if not ok:
             return f"PATCHED {rel}, verification failed: {msg}"
         _maybe_scaffold_root_cli(target, updated)
+    auto_commit_edits(f"patch {rel}")
     return f"OK: patched {rel}"
+
+
+def apply_search_replace_tool(diff_text: str) -> str:
+    res = apply_search_replace_blocks(diff_text)
+    return json.dumps(res, ensure_ascii=False)
 
 
 def write_file(filename: str, content: str) -> str:
     target = safe_resolve(filename)
-    rel = os.path.relpath(target, AGENT_DIR)
+    rel = os.path.relpath(target, AGENT_DIR).replace("\\", "/")
     if os.path.exists(target) and _is_important_file(target) and not _confirm_important_file("overwrite", rel):
         return f"DENIED by user: overwriting {rel} was cancelled."
     if not os.path.exists(target) and _is_important_file(target) and not _confirm_important_file("create", rel):
@@ -1436,18 +1539,21 @@ def write_file(filename: str, content: str) -> str:
     ok_w, msg_w = _write_file_utf8_nobom(target, content, newline_mode=newline_mode)
     if not ok_w:
         return f"ERROR: {msg_w}"
+    if rel not in LAST_EDITED_FILES:
+        LAST_EDITED_FILES.append(rel)
     ui_badge("WRITE", GREEN, rel)
     if target.lower().endswith(".py"):
         ok_v, msg_v = verify_python_script(target)
         if not ok_v:
             return f"WROTE {rel}, verification failed: {msg_v}"
         _maybe_scaffold_root_cli(target, content)
+    auto_commit_edits(f"write {rel}")
     return f"OK: wrote {rel}"
 
 
 def delete_file(filename: str) -> str:
     target = safe_resolve(filename)
-    rel = os.path.relpath(target, AGENT_DIR)
+    rel = os.path.relpath(target, AGENT_DIR).replace("\\", "/")
     if (
         os.path.dirname(os.path.abspath(target)).lower() == os.path.abspath(AGENT_DIR).lower()
         and os.path.basename(target).lower() in {f.lower() for f in CORE_FILES}
@@ -1462,6 +1568,30 @@ def delete_file(filename: str) -> str:
     else:
         os.remove(target)
     return f"OK: deleted {rel}"
+
+
+def run_tests(target: str = ".") -> str:
+    py_files: list[str] = []
+    for root, dirs, files in os.walk(AGENT_DIR):
+        dirs[:] = [d for d in sorted(dirs) if d not in SKIP_DIRS]
+        for fn in sorted(files):
+            if fn.endswith(".py"):
+                py_files.append(os.path.join(root, fn))
+    compile_errors: list[str] = []
+    for pf in py_files[:60]:
+        ok, msg = verify_python_script(pf)
+        if not ok:
+            compile_errors.append(msg)
+    if compile_errors:
+        return "FAIL (py_compile):\n" + "\n".join(compile_errors)
+    res = _run_hidden_shell_command(f'"{sys.executable}" -m pytest -q', cwd=AGENT_DIR, timeout=45)
+    if res.returncode == 5 or "no module named pytest" in (res.stderr or "").lower():
+        res = _run_hidden_shell_command(f'"{sys.executable}" -m unittest discover -s . -q', cwd=AGENT_DIR, timeout=45)
+    verdict = "PASS" if res.returncode in (0, 5) else "FAIL"
+    return _compact_command_output(
+        f"VERDICT={verdict}\nexit={res.returncode}\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}",
+        2200,
+    )
 
 
 def run_smoke_check(command: str, timeout: int = 15) -> str:
@@ -1561,12 +1691,14 @@ def delegate_helper(task: str) -> str:
 
 TOOL_MAP: dict[str, Callable[..., str]] = {
     "set_plan": set_plan,
-    "workspace_tree": workspace_tree,
+    "repo_map": repo_map_tool,
     "search_in_files": search_in_files,
     "read_file": read_file,
     "patch_file": patch_file,
+    "apply_search_replace": apply_search_replace_tool,
     "write_file": write_file,
     "delete_file": delete_file,
+    "run_tests": run_tests,
     "run_smoke_check": run_smoke_check,
     "run_command": run_command,
     "delegate_helper": delegate_helper,
@@ -1606,7 +1738,7 @@ def _call_ollama(
 
 
 def run_with_model(model_name: str, base_messages: list[dict[str, Any]], allow_fallback: bool) -> tuple[bool, list[dict[str, Any]]]:
-    global ACTIVE_STEP_TAG, ACTIVE_ACTIVITY_LABEL, AWAITING_CONTINUE_HINT
+    global ACTIVE_STEP_TAG, ACTIVE_ACTIVITY_LABEL
     last_user_prompt = next(
         (str(m.get("content") or "") for m in reversed(base_messages) if isinstance(m, dict) and m.get("role") == "user"),
         "",
@@ -1614,12 +1746,10 @@ def run_with_model(model_name: str, base_messages: list[dict[str, Any]], allow_f
     working = _prune_messages([dict(m) if isinstance(m, dict) else m for m in base_messages])
     working[0] = {"role": "system", "content": build_system_prompt(model_name, last_user_prompt)}
     seen_calls: set[str] = set()
-    stall_hits = 0
     tools_supported = True
 
     def _on_stall(_e: float) -> None:
-        nonlocal stall_hits
-        stall_hits += 1
+        pass
 
     try:
         for step in range(MAX_AGENT_STEPS):
@@ -1652,6 +1782,8 @@ def run_with_model(model_name: str, base_messages: list[dict[str, Any]], allow_f
             working.append(msg)
             if not tool_calls:
                 if content:
+                    if "<<<<<<< SEARCH" in content and ">>>>>>> REPLACE" in content:
+                        apply_search_replace_blocks(content)
                     render_response_card(model_name, content)
                 return True, _prune_messages(working)
             for tc in tool_calls:
@@ -1694,7 +1826,7 @@ def agent_turn(messages: list[dict[str, Any]], active_model: str) -> list[dict[s
 
 
 def main() -> None:
-    global AWAITING_CONTINUE_HINT, AUTO_ROUTE
+    global AUTO_ROUTE, AUTO_COMMIT
     enable_vt()
     ensure_workspace()
     active_model = PRIMARY_MODEL
@@ -1728,6 +1860,59 @@ def main() -> None:
             continue
         if low_in == "/help+":
             render_help_plus_card(active_model)
+            continue
+        if low_in.startswith("/add "):
+            f_rel = user_in[5:].strip()
+            EDITABLE_FILES.add(f_rel)
+            READONLY_FILES.discard(f_rel)
+            ui_badge("EDIT CTX", GREEN, f_rel)
+            continue
+        if low_in.startswith("/read "):
+            f_rel = user_in[6:].strip()
+            READONLY_FILES.add(f_rel)
+            ui_badge("READ CTX", CYAN, f_rel)
+            continue
+        if low_in.startswith("/drop "):
+            f_rel = user_in[6:].strip()
+            EDITABLE_FILES.discard(f_rel)
+            READONLY_FILES.discard(f_rel)
+            ui_badge("DROP CTX", YELLOW, f_rel)
+            continue
+        if low_in == "/files":
+            render_response_card(
+                active_model,
+                "EDITABLE:\n- " + ("\n- ".join(sorted(EDITABLE_FILES)) if EDITABLE_FILES else "(none)")
+                + "\n\nREADONLY:\n- " + ("\n- ".join(sorted(READONLY_FILES)) if READONLY_FILES else "(none)"),
+            )
+            continue
+        if low_in == "/map":
+            render_response_card(active_model, build_repo_map(max_files=120, force=True))
+            continue
+        if low_in == "/apply":
+            last_ai = next((str(getattr(m, "content", "") or (m.get("content") if isinstance(m, dict) else "")) for m in reversed(messages) if (getattr(m, "role", None) == "assistant" or (isinstance(m, dict) and m.get("role") == "assistant"))), "")
+            render_response_card(active_model, json.dumps(apply_search_replace_blocks(last_ai), indent=2))
+            continue
+        if low_in == "/diff":
+            _, diff_out = _run_git(["diff", "--stat"])
+            _, diff_body = _run_git(["diff"])
+            render_response_card(active_model, (diff_out + "\n\n" + diff_body[:6000]).strip() or "(no diff)")
+            continue
+        if low_in == "/commit" or low_in.startswith("/commit "):
+            msg = user_in[7:].strip() or "agent(v2): manual checkpoint"
+            _run_git(["add", "-A"])
+            code, out = _run_git(["commit", "-m", msg])
+            ui_badge("GIT" if code == 0 else "GIT ERR", GREEN if code == 0 else RED, out or msg)
+            continue
+        if low_in == "/undo":
+            code, out = _run_git(["revert", "--no-edit", "HEAD"])
+            ui_badge("UNDO" if code == 0 else "UNDO ERR", GREEN if code == 0 else RED, out)
+            continue
+        if low_in == "/autocommit":
+            AUTO_COMMIT = not AUTO_COMMIT
+            ui_badge("AUTOCOMMIT", CYAN, "ON" if AUTO_COMMIT else "OFF")
+            continue
+        if low_in == "/test":
+            render_response_card(active_model, run_tests())
             continue
         if low_in == "/auto":
             AUTO_ROUTE = not AUTO_ROUTE
@@ -1781,7 +1966,7 @@ def main() -> None:
             ui_badge("MEMORY", ROSE, f"{after_c} lessons (was {before_c})")
             continue
         if low_in == "/tree":
-            print(f"\n{CODE_FG}{workspace_tree()}{RESET}\n", flush=True)
+            print(f"\n{CODE_FG}{build_repo_map(max_files=120, force=True)}{RESET}\n", flush=True)
             continue
         messages.append({"role": "user", "content": user_in})
         try:
