@@ -1,4 +1,4 @@
-# cmd-localagent (V2.0)
+# cli-localagent (V2.0)
 
 Autonomous Windows CLI coding and execution agent powered by **Ollama** (local models) and **LiteLLM** (cloud APIs). Includes cached AST Repo Map, multi-file `SEARCH/REPLACE` patching, editable/read-only context management, Git auto-commit/diff/undo, Python syntax and test verification, dual startup banners, and a large `/prompt` editor window.
 
@@ -16,7 +16,7 @@ Autonomous Windows CLI coding and execution agent powered by **Ollama** (local m
 ```powershell
 $src = "$env:USERPROFILE\local-agent-src"
 if (Test-Path $src) { Remove-Item $src -Recurse -Force }
-git clone https://github.com/angro-raja/cmd-localagent.git "$src"
+git clone https://github.com/angro-raja/cli-localagent.git "$src"
 powershell -ExecutionPolicy Bypass -File "$src\install.ps1"
 
 # All Python dependencies (matches requirements.txt)
@@ -36,7 +36,7 @@ where.exe agent ai
 ## Cloud APIs (Quick Setup)
 
 1. Ensure `litellm` is installed (already included in the full install above).
-2. Set only the key(s) you use (open a new CMD/PowerShell window after `setx`):
+2. Set only the key(s) you use (open a new CLI/PowerShell window after `setx`):
 
 ```powershell
 setx OPENAI_API_KEY "sk-..."
@@ -66,7 +66,7 @@ $env:LOCAL_AGENT_AUTOCOMMIT = "1"   # 0 to disable automatic commits
 
 ## Usage
 
-```cmd
+```text
 agent
 ai
 agent "Fix the bug in calc.py and run tests"

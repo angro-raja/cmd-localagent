@@ -30,5 +30,5 @@ if (-not (($env:Path -split ";") | Where-Object { $_.TrimEnd("\") -ieq $destNorm
 
 if (-not $Quiet) {
     Write-Output "[OK] Installed -> $destDir"
-    Write-Output "[INFO] Open a new CMD window and run: agent  (or ai)"
+    Write-Output "[INFO] Open a new CLI/terminal window and run: agent  (or ai)"
 }
