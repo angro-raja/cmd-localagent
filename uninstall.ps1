@@ -1,11 +1,14 @@
 [CmdletBinding()]
-param([switch]$Quiet)
+param([switch]$Quiet, [switch]$PurgeState)
 $ErrorActionPreference = "Stop"
 
 $dirs = @(
     (Join-Path $env:USERPROFILE "local-agent"),
     (Join-Path $env:LOCALAPPDATA "local-agent")
 )
+if ($PurgeState) {
+    $dirs += (Join-Path $env:USERPROFILE ".localagent")
+}
 
 $uPath = [Environment]::GetEnvironmentVariable("Path", "User")
 if ($uPath) {
@@ -25,5 +28,5 @@ foreach ($dir in $dirs) {
 }
 
 if (-not $Quiet) {
-    Write-Output "[OK] Uninstalled LOCAL AGENT V2.0."
+    Write-Output "[OK] Uninstalled LOCAL AGENT V3.0."
 }

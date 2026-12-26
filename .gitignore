@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.memory/
+.tmp/
+.localagent/
+.pytest_cache/
+*.egg-info/
+.venv/
+venv/
