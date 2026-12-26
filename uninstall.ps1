@@ -1,15 +1,29 @@
+[CmdletBinding()]
+param([switch]$Quiet)
 $ErrorActionPreference = "Stop"
-$dir = Join-Path $env:LOCALAPPDATA "local-agent"
+
+$dirs = @(
+    (Join-Path $env:USERPROFILE "local-agent"),
+    (Join-Path $env:LOCALAPPDATA "local-agent")
+)
 
 $uPath = [Environment]::GetEnvironmentVariable("Path", "User")
 if ($uPath) {
-    $norm = $dir.TrimEnd("\")
-    $parts = $uPath.Split(";") | Where-Object { $_.Trim() -ne "" -and $_.TrimEnd("\") -ine $norm }
+    $normDirs = $dirs | ForEach-Object { $_.TrimEnd("\") }
+    $parts = $uPath.Split(";") | Where-Object {
+        $entry = $_.Trim().TrimEnd("\")
+        $entry -ne "" -and ($normDirs -notcontains $entry)
+    }
     [Environment]::SetEnvironmentVariable("Path", ($parts -join ";"), "User")
 }
 
-if (Test-Path $dir) {
-    Remove-Item -Path $dir -Recurse -Force
+foreach ($dir in $dirs) {
+    if (Test-Path $dir) {
+        Remove-Item -Path $dir -Recurse -Force
+        if (-not $Quiet) { Write-Output "[OK] Removed $dir" }
+    }
 }
 
-Write-Output "Uninstalled LOCAL AGENT V1.0."
+if (-not $Quiet) {
+    Write-Output "[OK] Uninstalled LOCAL AGENT V2.0."
+}
