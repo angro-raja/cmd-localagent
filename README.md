@@ -22,6 +22,7 @@
 
 - [What's New in V3.0](#-whats-new-in-v30)
 - [Screenshots](#-screenshots)
+- [System Requirements (Hardware & Models)](#-system-requirements-hardware--models)
 - [Quick Install (One-Line PowerShell)](#-quick-install-one-line-powershell)
 - [Optional: Pull Local Ollama Models](#-optional-pull-local-ollama-models)
 - [Cloud API Setup (LiteLLM)](#-cloud-api-setup-litellm)
@@ -83,6 +84,35 @@ Inspect uncommitted changes with `/diff` and explore your codebase symbols via T
 Verify Ollama connectivity, installed local models, LiteLLM, Tree-Sitter, `prompt_toolkit`, Git status, and cloud API keys in one glance.
 
 <img src="docs/screenshots/doctor-and-models.png" alt="System Doctor and Available Models" width="100%">
+
+---
+
+## 💻 System Requirements (Hardware & Models)
+
+### Software Requirements
+- **OS:** Windows 10 / 11 (64-bit) with PowerShell 5.1+
+- **Python:** 3.10+ (**3.12 recommended**)
+- **Git:** Recommended (for `/diff`, `/commit`, `/undo`, and auto-commit)
+- **Ollama:** Required only for **local** models (not needed for Cloud API mode)
+
+### Per-Model Hardware Requirements (Q4 Quantized Defaults)
+
+| Model | Role | Disk Space | GPU VRAM (Fast) | System RAM (CPU / Hybrid) |
+| --- | --- | --- | --- | --- |
+| `qwen3.5:9b` | Primary / general model | ~6.0 GB | **8 GB+** | 16 GB+ |
+| `qwen2.5-coder:14b` | Auto-routed coding model | ~9.0 GB | **12 GB+** | 24 GB+ (16 GB min) |
+| `dolphin-llama3:8b` | Fallback / uncensored model | ~4.7 GB | **6–8 GB+** | 12–16 GB+ |
+| Cloud APIs (`litellm`) | Optional cloud mode (`openai/`, `anthropic/`, `gemini/`, `deepseek/`, etc.) | < 200 MB | None | 4 GB+ |
+
+### Recommended PC Specs
+
+| Tier | Use Case | Specs |
+| --- | --- | --- |
+| **Cloud-Only** | Using OpenAI / Claude / Gemini / OpenRouter via LiteLLM | Any modern Windows PC, 4 GB+ RAM, internet + API key |
+| **Entry Local** | Running `qwen3.5:9b` & `dolphin-llama3:8b` smoothly | 16 GB RAM, 8 GB VRAM GPU (e.g. RTX 3060/4060), ~15 GB free SSD |
+| **Recommended Local** | Full V3.0 stack including `qwen2.5-coder:14b` (`num_ctx=8192`) | 32 GB RAM, 12–16 GB VRAM GPU (e.g. RTX 3060 12GB / 4070 / 4080), ~25 GB free SSD |
+
+> **Tip:** On lower-VRAM machines, you can override the coder model with a lighter tag via `$env:LOCAL_AGENT_CODER_MODEL = "qwen2.5-coder:7b"` (~4.7 GB, runs great on 6–8 GB VRAM) or switch to cloud mode with `/model gemini/gemini-2.5-flash`.
 
 ---
 
