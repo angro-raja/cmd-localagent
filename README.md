@@ -88,11 +88,35 @@ Verify Ollama connectivity, installed local models, LiteLLM, Tree-Sitter, `promp
 
 ## ⚡ Quick Install (One-Line PowerShell)
 
+### Prerequisites (Direct PowerShell Commands)
+
+If any requirement is missing on your machine, install it directly via PowerShell:
+
+```powershell
+# Python 3.12 (required)
+winget install --id Python.Python.3.12 -e --source winget
+
+# Git (recommended for /diff, /commit, /undo, auto-commit)
+winget install --id Git.Git -e --source winget
+
+# Ollama (required for local models)
+winget install --id Ollama.Ollama -e --source winget
+```
+
+### Install `cli-localagent` V3.0
+
 ```powershell
 irm https://raw.githubusercontent.com/angro-raja/cli-localagent/main/install.ps1 | iex
 ```
 
-This downloads `agent.py`, `localagent/`, launchers (`agent.bat`, `ai.bat`), and `requirements.txt` to `%USERPROFILE%\local-agent`, installs Python dependencies, and adds `%USERPROFILE%\local-agent` to your User `PATH`.
+This downloads `agent.py`, `localagent/`, launchers (`agent.bat`, `ai.bat`), and `requirements.txt` to `%USERPROFILE%\local-agent`, automatically locates your **real Python 3** (ignoring the Windows Store `python` stub and adding Python + `Scripts` to User `PATH` if missing), installs all Python dependencies, verifies every import, and adds `%USERPROFILE%\local-agent` to your User `PATH`.
+
+### Manual Python Requirements Install (PowerShell)
+
+```powershell
+python -m pip install --upgrade pip
+python -m pip install ollama litellm tree-sitter tree-sitter-language-pack prompt_toolkit rich
+```
 
 Open a new terminal window after installation and run:
 
